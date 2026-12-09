@@ -1,0 +1,92 @@
+# Architecture
+
+Linder is a Cargo workspace of two crates. The core knows nothing about widgets; the app
+knows nothing about GIO's file/I-O side (it only uses GTK's own list-model types).
+
+```
+┌───────────────────────── linder-app (GTK4, gtk4-rs) ─────────────────────────┐
+│ Application · Window · Toolbar · Sidebar · ColumnsView · PreviewPane · Tabs  │
+│ OpsUI (progress, conflicts) · Style (CSS) · Shortcuts · i18n · log setup     │
+│   GObject wrappers: EntryObject, NavigationObject (observable, thin)         │
+│   mirrors core change events into gio::ListStore models                      │
+└───────────────▲──────────────────────────────────────────┬──────────────────┘
+                │ change events / futures / streams        │ commands
+┌───────────────┴──────────────────────────────────────────▼──────────────────┐
+│ linder-core (no GTK; runtime-agnostic async; `futures` only)                 │
+│  location · entry · error · listing · navigation · ops · preview · thumbs    │
+│  config · backend (traits)                                                   │
+│        ┌───────────────────────── backend ─────────────────────────┐         │
+│        │ traits: Lister, Watcher, Mutator, Volumes, Apps           │         │
+│        │ impls : backend::gio (the only place gio/glib appear)     │         │
+│        │         backend::fake (in-memory; tests and UI dev)       │         │
+│        └───────────────────────────────────────────────────────────┘         │
+└──────────────────────────────────────────────────────────────────────────────┘
+```
+
+## linder-core modules
+
+| Module | Responsibility |
+|---|---|
+| `location` | `Location` newtype. Holds raw bytes (`OsString`-like) plus a scheme tag (Local / Trash). Separate lossy `display_name`. Opaque to the UI. |
+| `entry` | `Entry`: location, display name, kind (File / Dir / Symlink{target, broken} / Special), size, modified, content type, hidden flag. |
+| `error` | `CoreError` (`thiserror`): `NotFound`, `PermissionDenied`, `NoSpace`, `Cancelled`, `Other(..)`. Backends map native errors into it. |
+| `backend` | Traits. `Lister` (list + stat as streams of batches), `Watcher` (change stream), `Mutator` (mkdir, rename, trash, restore, copy, move with progress), `Volumes` (list/changes/eject), `Apps` (open-with, launch). |
+| `backend::gio` | The GIO implementation. Behind Cargo feature `backend-gio` (default). |
+| `backend::fake` | In-memory backend for unit tests and developing UI without a disk. |
+| `listing` | One directory's sorted, filtered view. Applies sort spec (name; folders first) and hidden filter. Emits ordered `ListingChange { Insert{index,entry}, Remove{index}, Update{index,entry}, Reset }`. Also answers type-to-select queries from the sorted order. |
+| `navigation` | Pure state machine: stack of columns, selection per column, back/forward history, symlink-cycle guard (canonical paths). Toolkit-free and unit-tested. |
+| `ops` | Operations as command objects (`Copy`, `Move`, `Trash`, `Rename`, `NewFolder`, ...). Job queue, progress events, cancellation, conflict policy (replace / skip / keep both, apply to all), per-job errors. Each command can later describe its inverse (undo is not in v1). |
+| `preview` | `Preview` trait; providers: `MetadataPreview`, `ImagePreview`. Reads regular files only. |
+| `thumbs` | Freedesktop thumbnail-spec cache, read-through, shared with other file managers. Decoder: `image` crate. |
+| `config` | Settings structs, TOML via `serde`, XDG paths, per-folder view state. Unknown keys ignored; invalid values logged and defaulted, never fatal. |
+
+## linder-app modules
+
+`application` (GtkApplication, app ID, CLI args) · `window` · `toolbar` (Finder-style
+headerbar) · `sidebar` · `columns` (horizontally scrolled box of column widgets) · `column`
+(a `GtkListView` over a `gio::ListStore<EntryObject>`) · `preview_pane` · `tabs` · `ops_ui`
+· `style/` (CSS) · `shortcuts` · `i18n` · `logging` (subscriber setup).
+
+The app also supplies the core with a **blocking-task pool** (trait object) for image
+decoding and similar. The core never spawns threads.
+
+## Data flow: opening a folder
+
+1. User selects a folder in column N.
+2. `NavigationObject` (wrapper over core `navigation`) truncates columns > N, pushes a new
+   column for that `Location`, emits a change.
+3. `ColumnsView` creates a column widget; it asks the core for a `Listing` of that location.
+4. `backend::gio` streams entry batches; `listing` sorts/filters and emits `ListingChange`s.
+5. The column mirrors changes into its `gio::ListStore`; `GtkListView` renders virtualized rows.
+6. `Watcher` events (create/delete/rename) flow through the same `listing` path.
+7. If a file is selected instead, the preview column asks `preview` for a `Preview`.
+   Decoding runs on the injected pool and is cancelled when the selection moves.
+
+## Threading and async
+
+- One glib main context drives the UI and all core futures (`MainContext::spawn_local`).
+- Core exposes runtime-agnostic `async fn`/streams. Cancellation = drop the future.
+- Blocking work (decoding, big copies where GIO is not already async) goes to the injected pool.
+- No tokio in core. No `Send` requirement on core futures unless a step records a need.
+
+## Storage locations (XDG)
+
+| What | Where |
+|---|---|
+| Settings (TOML) | `$XDG_CONFIG_HOME/io.github.B4E5Y9S3.Linder/settings.toml` |
+| Per-folder view state, window state | `$XDG_STATE_HOME/io.github.B4E5Y9S3.Linder/` |
+| Logs | `$XDG_STATE_HOME/io.github.B4E5Y9S3.Linder/logs/` |
+| Thumbnails | Shared `~/.cache/thumbnails/` per the freedesktop spec |
+
+## Look and feel
+
+Own stylesheet that mimics the Finder structure (columns, sidebar, selection, toolbar).
+Colors come from GTK named colors so it follows system light/dark. No libadwaita. No
+blur/translucency support. Header bar styled as a Finder toolbar; window buttons follow the
+user's decoration-layout setting. Icons: bundled WhiteSur by default, option to follow the
+system icon theme (setting arrives in 0.0.7).
+
+## Out of scope for 0.1.0
+
+Drag-and-drop, Spotlight-like search, Quick Look (0.2.0), tags, undo, network/MTP locations,
+`org.freedesktop.FileManager1` D-Bus interface (right after 0.1.0), Flatpak/AUR packaging.
