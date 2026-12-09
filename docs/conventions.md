@@ -38,7 +38,7 @@ GTK4 development packages must be installed in the CI image.
 ## Logging (`tracing`)
 - From the first commit. Every subsystem logs as it is written.
 - Targets: stderr plus rolling files in `$XDG_STATE_HOME/io.github.B4E5Y9S3.Linder/logs/`.
-- Control: env var (`LINDER_LOG`, filter syntax) and `--debug` flag (sets debug level).
+- Control: env var (`LINDER_LOG`, filter syntax, targets `linder` and `linder_core`) and `--debug` flag (sets debug level).
 - Spans with an operation id around: directory listings, previews/thumbnails, file operations.
 - Levels: `error` = something broke for the user; `warn` = recovered; `info` = lifecycle events
   and counts; `debug`/`trace` = detail.

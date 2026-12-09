@@ -4,8 +4,8 @@ Record every crate here when it is added (purpose, where it is used). No depende
 
 | Crate | Used in | Purpose | Added in |
 |---|---|---|---|
-| `gtk4` (gtk4-rs) | app | GUI toolkit | 0.0.1 |
-| `gio`, `glib` | core (`backend::gio` only, feature `backend-gio`), app (main loop, executor only) | I/O backend; glib main context to drive futures | 0.0.1 |
+| `gtk4` (gtk4-rs 0.11, feature `v4_14`) | app | GUI toolkit | 0.0.1 |
+| `gio` (0.22; `glib` comes through its re-export) | core (`backend::gio` only, feature `backend-gio`); the app uses GTK's re-exports for list models, `Application` and the main loop | I/O backend; glib main context to drive futures | 0.0.1 |
 | `futures` | core, app | Runtime-agnostic async, streams | 0.0.1 |
 | `thiserror` | core | `CoreError` | 0.0.1 |
 | `tracing` | core, app | Instrumentation | 0.0.1 |
@@ -15,6 +15,8 @@ Record every crate here when it is added (purpose, where it is used). No depende
 | `tempfile` | core (dev) | Temp dirs in tests | 0.0.1 |
 | `image` | core | Image decoding for previews/thumbnails | 0.0.4 |
 | `serde`, `toml` | core | Settings and state files | 0.0.3 (pins), 0.0.7 |
+
+Versions are declared once in the workspace `Cargo.toml` (`[workspace.dependencies]`).
 
 Rules: prefer fewer dependencies; no tokio in core; no web tech; check licenses are GPL-3
 compatible before adding.

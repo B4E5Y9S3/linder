@@ -6,7 +6,7 @@ Only English exists for now.
 Extract the message template (list the files containing strings in `po/POTFILES.in`):
 
 ```
-xgettext --from-code=UTF-8 --keyword=tr -f po/POTFILES.in -o po/linder.pot
+xgettext -L C --from-code=UTF-8 --keyword=tr -f po/POTFILES.in -o po/linder.pot
 ```
 
 Compile a catalog and run from a source checkout:

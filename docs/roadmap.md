@@ -5,7 +5,7 @@ mutation starts only after the read-only half is solid.
 
 | Version | Theme | Status | Doc |
 |---|---|---|---|
-| 0.0.1 | Repo bootstrap, window, core lists `$HOME` into one column | planned | [steps/0.0.1-bootstrap-and-first-column.md](steps/0.0.1-bootstrap-and-first-column.md) |
+| 0.0.1 | Repo bootstrap, window, core lists `$HOME` into one column | built, awaiting owner verification | [steps/0.0.1-bootstrap-and-first-column.md](steps/0.0.1-bootstrap-and-first-column.md) |
 | 0.0.2 | Multi-column Miller navigation with the keyboard | planned | [steps/0.0.2-miller-columns.md](steps/0.0.2-miller-columns.md) |
 | 0.0.3 | Sidebar, path bar, history, WhiteSur icons, Finder toolbar | planned | [steps/0.0.3-sidebar-pathbar-icons.md](steps/0.0.3-sidebar-pathbar-icons.md) |
 | 0.0.4 | Preview column: metadata + image preview | planned | [steps/0.0.4-preview-column.md](steps/0.0.4-preview-column.md) |
