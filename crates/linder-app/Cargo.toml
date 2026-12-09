@@ -1,0 +1,15 @@
+[package]
+name = "linder-app"
+description = "GTK4 front-end of the Linder file manager"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "linder"
+path = "src/main.rs"
+
+[dependencies]
+linder-core = { path = "../linder-core" }

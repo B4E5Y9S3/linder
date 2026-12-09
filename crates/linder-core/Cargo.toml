@@ -1,0 +1,8 @@
+[package]
+name = "linder-core"
+description = "Toolkit-free core of the Linder file manager"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
