@@ -13,3 +13,9 @@ path = "src/main.rs"
 
 [dependencies]
 linder-core = { path = "../linder-core" }
+futures.workspace = true
+gettext-rs.workspace = true
+gtk4.workspace = true
+tracing.workspace = true
+tracing-appender.workspace = true
+tracing-subscriber.workspace = true

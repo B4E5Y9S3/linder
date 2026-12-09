@@ -1,6 +1,62 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Linder: a Miller-columns file manager for Linux.
 
-fn main() {
-    println!("linder {}", env!("CARGO_PKG_VERSION"));
+mod logging;
+
+use std::process::ExitCode;
+
+const USAGE: &str = "\
+Linder: a Miller-columns file manager for Linux
+
+USAGE:
+    linder [OPTIONS]
+
+OPTIONS:
+        --debug      Log at debug level (file paths appear in logs at this level)
+    -h, --help       Print this help
+    -V, --version    Print the version
+
+ENVIRONMENT:
+    LINDER_LOG       Log filter, e.g. LINDER_LOG=linder_core=trace (overrides --debug)
+";
+
+struct Args {
+    debug: bool,
+}
+
+enum Parsed {
+    Run(Args),
+    Exit(ExitCode),
+}
+
+fn parse_args(args: impl Iterator<Item = String>) -> Parsed {
+    let mut debug = false;
+    for arg in args {
+        match arg.as_str() {
+            "--debug" => debug = true,
+            "-h" | "--help" => {
+                print!("{USAGE}");
+                return Parsed::Exit(ExitCode::SUCCESS);
+            }
+            "-V" | "--version" => {
+                println!("linder {}", env!("CARGO_PKG_VERSION"));
+                return Parsed::Exit(ExitCode::SUCCESS);
+            }
+            other => {
+                eprintln!("linder: unknown argument '{other}'\n\n{USAGE}");
+                return Parsed::Exit(ExitCode::from(2));
+            }
+        }
+    }
+    Parsed::Run(Args { debug })
+}
+
+fn main() -> ExitCode {
+    let args = match parse_args(std::env::args().skip(1)) {
+        Parsed::Run(args) => args,
+        Parsed::Exit(code) => return code,
+    };
+    let _log_guard = logging::init(args.debug);
+    tracing::info!("nothing to show yet");
+    ExitCode::SUCCESS
 }
