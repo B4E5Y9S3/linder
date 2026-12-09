@@ -1,0 +1,3 @@
+# Source files containing translatable strings (calls to i18n::tr).
+crates/linder-app/src/errors.rs
+crates/linder-app/src/window.rs

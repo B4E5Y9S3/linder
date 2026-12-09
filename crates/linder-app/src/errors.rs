@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Translated, user-facing messages for core errors.
+//!
+//! `CoreError`'s own text is English and for logs; this is the only place errors become
+//! words shown to people. Backend messages (which may contain file names) are never shown.
+
+use linder_core::CoreError;
+
+use crate::i18n::tr;
+
+/// A message suitable for showing next to the column that failed to load.
+pub fn message_for_listing(error: &CoreError) -> String {
+    match error {
+        CoreError::NotFound => tr("This folder no longer exists."),
+        CoreError::PermissionDenied => tr("You don't have permission to open this folder."),
+        CoreError::NotADirectory => tr("This item is not a folder."),
+        CoreError::NoSpace => tr("The disk is full."),
+        CoreError::Cancelled => tr("Loading was cancelled."),
+        CoreError::Other(_) => tr("This folder could not be read."),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_error_has_a_message() {
+        for error in [
+            CoreError::NotFound,
+            CoreError::PermissionDenied,
+            CoreError::NotADirectory,
+            CoreError::NoSpace,
+            CoreError::Cancelled,
+            CoreError::Other("x".into()),
+        ] {
+            assert!(!message_for_listing(&error).is_empty());
+        }
+    }
+
+    #[test]
+    fn backend_text_is_never_shown_to_people() {
+        let message = message_for_listing(&CoreError::Other("secret-file.txt".into()));
+        assert!(!message.contains("secret"));
+    }
+}

@@ -1,10 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Linder: a Miller-columns file manager for Linux.
 
+mod application;
+mod column;
+mod entry_object;
+mod errors;
 mod i18n;
 mod logging;
+mod window;
 
 use std::process::ExitCode;
+use std::rc::Rc;
+
+use linder_core::backend::Lister;
+use linder_core::backend::gio::GioBackend;
 
 const USAGE: &str = "\
 Linder: a Miller-columns file manager for Linux
@@ -60,6 +69,7 @@ fn main() -> ExitCode {
     };
     let _log_guard = logging::init(args.debug);
     i18n::init();
-    tracing::info!("nothing to show yet");
-    ExitCode::SUCCESS
+    // Composition root: the only place that picks a concrete backend.
+    let backend: Rc<dyn Lister> = Rc::new(GioBackend::new());
+    application::run(backend)
 }

@@ -47,13 +47,6 @@ pub fn init() {
 /// Translates a message. Returns the message itself when no translation exists.
 ///
 /// `xgettext` finds these calls with `--keyword=tr`.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "first used by the window in feat/app-first-column"
-    )
-)]
 pub fn tr(msgid: &str) -> String {
     gettextrs::dgettext(DOMAIN, msgid)
 }
