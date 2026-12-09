@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Linder: a Miller-columns file manager for Linux.
 
+mod i18n;
 mod logging;
 
 use std::process::ExitCode;
@@ -52,11 +53,13 @@ fn parse_args(args: impl Iterator<Item = String>) -> Parsed {
 }
 
 fn main() -> ExitCode {
+    i18n::init_locale();
     let args = match parse_args(std::env::args().skip(1)) {
         Parsed::Run(args) => args,
         Parsed::Exit(code) => return code,
     };
     let _log_guard = logging::init(args.debug);
+    i18n::init();
     tracing::info!("nothing to show yet");
     ExitCode::SUCCESS
 }
