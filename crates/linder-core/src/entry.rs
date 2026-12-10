@@ -48,6 +48,10 @@ pub struct Entry {
     pub content_type: Option<String>,
     /// Hidden by convention (dotfiles and the like).
     pub hidden: bool,
+    /// Opaque filesystem identity. Two entries with the same identity are the same file or
+    /// directory even when reached through different paths or symlinks. Navigation uses it to
+    /// refuse symlink cycles. `None` when the backend cannot tell.
+    pub identity: Option<String>,
 }
 
 impl Entry {
@@ -62,6 +66,7 @@ impl Entry {
             modified: None,
             content_type: None,
             hidden: false,
+            identity: None,
         }
     }
 
