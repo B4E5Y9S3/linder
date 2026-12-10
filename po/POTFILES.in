@@ -1,3 +1,5 @@
 # Source files containing translatable strings (calls to i18n::tr).
 crates/linder-app/src/errors.rs
 crates/linder-app/src/window.rs
+crates/linder-app/src/column.rs
+crates/linder-app/src/columns_view.rs

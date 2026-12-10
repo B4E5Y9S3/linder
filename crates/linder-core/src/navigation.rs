@@ -18,6 +18,8 @@ pub struct NavColumn {
     dir: Location,
     identity: Option<String>,
     selected: Option<Location>,
+    /// The current selection was refused as a cycle; do not report it again.
+    refused: bool,
 }
 
 impl NavColumn {
@@ -75,6 +77,7 @@ impl Navigation {
                 dir: root,
                 identity,
                 selected: None,
+                refused: false,
             }],
         }
     }
@@ -107,10 +110,17 @@ impl Navigation {
 
         let Some(entry) = entry else {
             self.columns[column].selected = None;
+            self.columns[column].refused = false;
             self.truncate_after(column, &mut changes);
             return changes;
         };
 
+        if self.columns[column].refused
+            && self.columns[column].selected.as_ref() == Some(&entry.location)
+        {
+            return changes;
+        }
+        self.columns[column].refused = false;
         self.columns[column].selected = Some(entry.location.clone());
         let opens_folder = entry.is_dir_like();
 
@@ -133,6 +143,7 @@ impl Navigation {
                 .iter()
                 .any(|open| open.identity.as_deref() == Some(id))
         {
+            self.columns[column].refused = true;
             changes.push(NavChange::CycleRefused {
                 location: entry.location.clone(),
             });
@@ -143,6 +154,7 @@ impl Navigation {
             dir: entry.location.clone(),
             identity: entry.identity.clone(),
             selected: None,
+            refused: false,
         });
         changes.push(NavChange::Push {
             index: column + 1,
@@ -252,6 +264,17 @@ mod tests {
             }]
         );
         assert_eq!(n.column_count(), 1);
+    }
+
+    #[test]
+    fn a_refused_selection_is_reported_only_once() {
+        let mut n = nav();
+        let looping = folder("/r/loop", Some("root"));
+        assert_eq!(n.select(0, Some(&looping)).len(), 1);
+        assert!(n.select(0, Some(&looping)).is_empty());
+        // Selecting something else and coming back reports it again.
+        n.select(0, Some(&file("/r/f")));
+        assert_eq!(n.select(0, Some(&looping)).len(), 1);
     }
 
     #[test]

@@ -5,7 +5,7 @@ use std::cell::RefCell;
 
 use gtk4::glib;
 use gtk4::subclass::prelude::*;
-use linder_core::Entry;
+use linder_core::{Entry, Location};
 
 mod imp {
     use super::*;
@@ -35,6 +35,22 @@ impl EntryObject {
         let object: Self = glib::Object::new();
         object.imp().entry.replace(Some(entry));
         object
+    }
+
+    /// Replaces the wrapped entry (the caller notifies the list model).
+    pub fn set_entry(&self, entry: Entry) {
+        self.imp().entry.replace(Some(entry));
+    }
+
+    /// The wrapped entry's location, without copying the whole entry.
+    pub fn location(&self) -> Location {
+        self.imp()
+            .entry
+            .borrow()
+            .as_ref()
+            .expect("an EntryObject is always created with an entry")
+            .location
+            .clone()
     }
 
     /// A copy of the wrapped entry.
