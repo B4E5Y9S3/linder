@@ -174,6 +174,8 @@ impl Column {
             gtk4::ListScrollFlags::SELECT | gtk4::ListScrollFlags::FOCUS,
             None,
         );
+        // `FOCUS` only moves the list's cursor; make sure keyboard focus follows.
+        self.list.grab_focus();
     }
 
     /// Moves keyboard focus into the list.

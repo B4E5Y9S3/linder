@@ -69,8 +69,9 @@ pub enum ListingChange {
 #[derive(Debug)]
 struct Inner {
     config: ListingConfig,
-    /// Visible entries, sorted.
-    visible: Vec<Entry>,
+    /// Visible entries, sorted. Shared pointers keep merging large batches cheap: moving an
+    /// entry around the vector moves 8 bytes, not the whole entry.
+    visible: Vec<Rc<Entry>>,
     /// Hidden entries held back while `show_hidden` is false (unsorted).
     held_back: Vec<Entry>,
 }
@@ -106,12 +107,17 @@ impl Listing {
 
     /// The visible entry at `index`.
     pub fn get(&self, index: usize) -> Option<Entry> {
-        self.0.borrow().visible.get(index).cloned()
+        self.0.borrow().visible.get(index).map(|e| (**e).clone())
     }
 
     /// A copy of all visible entries in order.
     pub fn snapshot(&self) -> Vec<Entry> {
-        self.0.borrow().visible.clone()
+        self.0
+            .borrow()
+            .visible
+            .iter()
+            .map(|e| (**e).clone())
+            .collect()
     }
 
     /// Whether hidden entries are shown.
@@ -129,13 +135,16 @@ impl Listing {
         let config = inner.config;
         if show {
             let held = std::mem::take(&mut inner.held_back);
-            inner.visible.extend(held);
+            inner.visible.extend(held.into_iter().map(Rc::new));
             inner.visible.sort_by(|a, b| compare(&config, a, b));
         } else {
             let all = std::mem::take(&mut inner.visible);
             let (visible, held): (Vec<_>, Vec<_>) = all.into_iter().partition(|e| !e.hidden);
             inner.visible = visible;
-            inner.held_back = held;
+            inner.held_back = held
+                .into_iter()
+                .map(|e| Rc::try_unwrap(e).unwrap_or_else(|shared| (*shared).clone()))
+                .collect();
         }
         vec![ListingChange::Reset]
     }
@@ -158,25 +167,26 @@ impl Listing {
         shown.sort_by(|a, b| compare(&config, a, b));
 
         let old = std::mem::take(&mut inner.visible);
+        let positions: Vec<usize> = shown
+            .iter()
+            .map(|entry| old.partition_point(|o| compare(&config, o, entry) == Ordering::Less))
+            .collect();
         let mut merged = Vec::with_capacity(old.len() + shown.len());
         let mut changes = Vec::with_capacity(shown.len());
-        let mut old_iter = old.iter();
+        let mut old_iter = old.into_iter();
         let mut consumed = 0;
-        for (i, entry) in shown.into_iter().enumerate() {
-            let position = old.partition_point(|o| compare(&config, o, &entry) == Ordering::Less);
-            while consumed < position {
-                merged.extend(old_iter.next().cloned());
-                consumed += 1;
-            }
+        for (i, (entry, position)) in shown.into_iter().zip(positions).enumerate() {
+            merged.extend(old_iter.by_ref().take(position - consumed));
+            consumed = position;
             // Earlier items of this sorted batch all sit before `entry`, so each one pushes
             // the insertion point down by one.
             changes.push(ListingChange::Insert {
                 index: position + i,
                 entry: entry.clone(),
             });
-            merged.push(entry);
+            merged.push(Rc::new(entry));
         }
-        merged.extend(old_iter.cloned());
+        merged.extend(old_iter);
         inner.visible = merged;
         changes
     }
@@ -228,14 +238,14 @@ impl Listing {
         }
         match (visible_at, shown) {
             (Some(index), true) => {
-                if inner.visible[index] == entry {
+                if *inner.visible[index] == entry {
                     return Vec::new();
                 }
                 inner.visible.remove(index);
                 let position = inner
                     .visible
                     .partition_point(|o| compare(&config, o, &entry) == Ordering::Less);
-                inner.visible.insert(position, entry.clone());
+                inner.visible.insert(position, Rc::new(entry.clone()));
                 if position == index {
                     vec![ListingChange::Update { index, entry }]
                 } else {
@@ -257,7 +267,7 @@ impl Listing {
                 let index = inner
                     .visible
                     .partition_point(|o| compare(&config, o, &entry) == Ordering::Less);
-                inner.visible.insert(index, entry.clone());
+                inner.visible.insert(index, Rc::new(entry.clone()));
                 vec![ListingChange::Insert { index, entry }]
             }
             (None, false) => {
@@ -655,5 +665,31 @@ mod tests {
             apply(&mut mirror, changes, &listing);
             assert_eq!(mirror, listing.snapshot(), "diverged at step {step}");
         }
+    }
+}
+
+#[cfg(test)]
+mod timing {
+    use super::*;
+    use crate::entry::EntryKind;
+    use crate::location::Location;
+
+    #[test]
+    #[ignore = "timing probe, run with --ignored --nocapture"]
+    fn insert_50k_in_batches() {
+        let dir = Location::local("/d");
+        let entries: Vec<Entry> = (0..50_000)
+            .map(|i| {
+                let name = format!("file-{}", (i * 7919) % 50_000);
+                Entry::new(dir.child(name.as_ref()), EntryKind::File)
+            })
+            .collect();
+        let listing = Listing::new(ListingConfig::default());
+        let start = std::time::Instant::now();
+        for chunk in entries.chunks(128) {
+            listing.insert_batch(chunk.to_vec());
+        }
+        eprintln!("50k entries in batches of 128: {:?}", start.elapsed());
+        assert_eq!(listing.len(), 50_000);
     }
 }

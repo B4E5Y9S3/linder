@@ -8,14 +8,16 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
+use std::time::Instant;
 
 use futures::StreamExt;
 use futures::future::{AbortHandle, abortable};
-use gtk4::glib;
 use gtk4::prelude::*;
+use gtk4::{gdk, glib};
 use linder_core::backend::{Backend, WatchEvent};
 use linder_core::{
     CoreError, Entry, Listing, ListingChange, ListingConfig, Location, NavChange, Navigation,
+    TypeAhead,
 };
 
 use crate::column::Column;
@@ -49,6 +51,7 @@ struct Inner {
     placeholder: gtk4::Box,
     placeholder_name: gtk4::Label,
     show_hidden: Cell<bool>,
+    typeahead: RefCell<TypeAhead>,
     /// Index of the column that has (or last had) keyboard focus.
     active: Cell<usize>,
     /// While true, selection changes caused by list updates are ignored.
@@ -101,10 +104,22 @@ impl ColumnsView {
             placeholder,
             placeholder_name,
             show_hidden: Cell::new(false),
+            typeahead: RefCell::new(TypeAhead::new()),
             active: Cell::new(0),
             suppress: Cell::new(false),
             pending_visible: Cell::new(None),
         });
+
+        // Capture phase: arrow keys must reach us before the list widgets use them to move
+        // focus between columns on their own.
+        let keys = gtk4::EventControllerKey::new();
+        keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        let weak = Rc::downgrade(&inner);
+        keys.connect_key_pressed(move |_, key, _, state| match weak.upgrade() {
+            Some(inner) => inner.on_key(key, state),
+            None => glib::Propagation::Proceed,
+        });
+        inner.scrolled.add_controller(keys);
 
         inner.add_column(root.clone());
         inner.load_root_identity(root);
@@ -259,6 +274,136 @@ impl Inner {
         }
     }
 
+    // ---- keyboard ---------------------------------------------------------------------------
+
+    /// Handles Finder-style keys. Up/Down and the rest are left to the focused list.
+    fn on_key(self: &Rc<Self>, key: gdk::Key, state: gdk::ModifierType) -> glib::Propagation {
+        let ctrl = state.contains(gdk::ModifierType::CONTROL_MASK);
+        if state.intersects(
+            gdk::ModifierType::ALT_MASK
+                | gdk::ModifierType::SUPER_MASK
+                | gdk::ModifierType::META_MASK,
+        ) {
+            return glib::Propagation::Proceed;
+        }
+        match key {
+            gdk::Key::Right | gdk::Key::KP_Right | gdk::Key::Return | gdk::Key::KP_Enter
+                if !ctrl =>
+            {
+                self.enter_selected();
+                glib::Propagation::Stop
+            }
+            gdk::Key::Left | gdk::Key::KP_Left if !ctrl => {
+                self.focus_parent();
+                glib::Propagation::Stop
+            }
+            gdk::Key::h | gdk::Key::H if ctrl => {
+                self.toggle_hidden();
+                glib::Propagation::Stop
+            }
+            _ if !ctrl => match key.to_unicode() {
+                Some(c) if !c.is_control() && !c.is_whitespace() => {
+                    self.type_ahead(c);
+                    glib::Propagation::Stop
+                }
+                _ => glib::Propagation::Proceed,
+            },
+            _ => glib::Propagation::Proceed,
+        }
+    }
+
+    /// Right arrow / Enter: move into the folder that is selected in the active column.
+    /// Does nothing on a file.
+    fn enter_selected(self: &Rc<Self>) {
+        let active = self.active.get();
+        let child = {
+            let slots = self.slots.borrow();
+            let Some(entry) = slots.get(active).and_then(|s| s.column.selected_entry()) else {
+                return;
+            };
+            if !entry.is_dir_like() {
+                return;
+            }
+            slots.get(active + 1).map(|child| {
+                (
+                    child.column.clone(),
+                    child.listing.clone(),
+                    child.select_first.clone(),
+                )
+            })
+        };
+        let Some((column, listing, select_first)) = child else {
+            return;
+        };
+        // Focus moves programmatically, so do not wait for the focus signal to learn about it.
+        self.active.set(active + 1);
+        if listing.is_empty() {
+            // Still loading (or empty): select the first item when one arrives.
+            select_first.set(true);
+            column.focus();
+        } else {
+            column.select_position(0);
+        }
+        self.request_scroll(active + 1);
+    }
+
+    /// Left arrow: move focus to the parent column. The child column stays, because the folder
+    /// is still selected there.
+    fn focus_parent(self: &Rc<Self>) {
+        let active = self.active.get();
+        if active == 0 {
+            return;
+        }
+        self.active.set(active - 1);
+        if let Some(slot) = self.slots.borrow().get(active - 1) {
+            slot.column.focus();
+        }
+        self.request_scroll(active - 1);
+    }
+
+    /// Ctrl+H: show or hide hidden files in every column.
+    fn toggle_hidden(self: &Rc<Self>) {
+        let show = !self.show_hidden.get();
+        self.show_hidden.set(show);
+        tracing::debug!(show, "toggled hidden files");
+        let mut index = 0;
+        // Applying changes can close columns, so the count is re-read each time.
+        while index < self.slots.borrow().len() {
+            let listing = self.slots.borrow()[index].listing.clone();
+            let changes = listing.set_show_hidden(show);
+            if !changes.is_empty() {
+                self.apply_listing_changes(index, changes);
+            }
+            index += 1;
+        }
+    }
+
+    /// Jumps to the first entry whose name starts with the letters typed so far.
+    fn type_ahead(&self, c: char) {
+        let active = self.active.get();
+        let (column, listing) = {
+            let slots = self.slots.borrow();
+            let Some(slot) = slots.get(active) else {
+                return;
+            };
+            (slot.column.clone(), slot.listing.clone())
+        };
+        let (new_session, prefix) = {
+            let mut typeahead = self.typeahead.borrow_mut();
+            let (new_session, prefix) = typeahead.push(c, Instant::now());
+            (new_session, prefix.to_owned())
+        };
+        // A new word searches from the top; extending one keeps looking from the current item.
+        let from = if new_session {
+            0
+        } else {
+            column.selected_position().unwrap_or(0) as usize
+        };
+        if let Some(position) = listing.find_prefix(&prefix, from) {
+            column.select_position(position as u32);
+        }
+    }
+
     fn hide_placeholder(&self) {
         if self.placeholder.parent().is_some() {
             self.container.remove(&self.placeholder);
@@ -338,6 +483,48 @@ impl Inner {
     }
 }
 
+/// Directories up to this many entries are shown as they load; bigger ones are refreshed in
+/// doubling steps, because inserting tens of thousands of rows one at a time into a live list
+/// view is far slower than rebuilding it a few times.
+const PROGRESSIVE_LIMIT: usize = 2000;
+
+/// What to do with the changes of one loaded batch.
+#[derive(Debug, PartialEq, Eq)]
+enum Pace {
+    /// Apply the batch's changes as they are.
+    Incremental,
+    /// Skip them and rebuild the whole list from the listing.
+    Reset,
+    /// Do nothing yet; a later rebuild will include this batch.
+    Hold,
+}
+
+/// Decides when a loading column updates its list view.
+#[derive(Debug, Default)]
+struct LoadPacer {
+    /// How many entries the list view currently shows.
+    shown: usize,
+}
+
+impl LoadPacer {
+    fn on_batch(&mut self, total: usize) -> Pace {
+        if total <= PROGRESSIVE_LIMIT {
+            self.shown = total;
+            Pace::Incremental
+        } else if total >= self.shown.saturating_mul(2) {
+            self.shown = total;
+            Pace::Reset
+        } else {
+            Pace::Hold
+        }
+    }
+
+    /// True when the list view is behind the listing and needs one last rebuild.
+    fn needs_final_reset(&self, total: usize) -> bool {
+        self.shown != total
+    }
+}
+
 /// Loads one directory into its column and then keeps it in sync with the filesystem.
 async fn run_column(
     backend: Rc<dyn Backend>,
@@ -356,7 +543,19 @@ async fn run_column(
 
     // Start watching before listing so changes made while loading are not missed.
     let mut events = backend.watch(&dir);
-    let loaded = listing.populate(backend.list(&dir), &apply).await;
+    let pacer = RefCell::new(LoadPacer::default());
+    let loaded = listing
+        .populate(backend.list(&dir), |changes| {
+            match pacer.borrow_mut().on_batch(listing.len()) {
+                Pace::Incremental => apply(changes),
+                Pace::Reset => apply(vec![ListingChange::Reset]),
+                Pace::Hold => {}
+            }
+        })
+        .await;
+    if pacer.borrow().needs_final_reset(listing.len()) {
+        apply(vec![ListingChange::Reset]);
+    }
     select_first.set(false);
     if let Err(error) = loaded {
         column.show_error(&message_for_listing(&error));
@@ -395,5 +594,43 @@ async fn run_column(
         if !changes.is_empty() {
             apply(changes);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn small_directories_update_incrementally() {
+        let mut pacer = LoadPacer::default();
+        assert_eq!(pacer.on_batch(128), Pace::Incremental);
+        assert_eq!(pacer.on_batch(PROGRESSIVE_LIMIT), Pace::Incremental);
+        assert!(!pacer.needs_final_reset(PROGRESSIVE_LIMIT));
+    }
+
+    #[test]
+    fn large_directories_rebuild_in_doubling_steps() {
+        let mut pacer = LoadPacer::default();
+        assert_eq!(pacer.on_batch(1900), Pace::Incremental);
+        assert_eq!(pacer.on_batch(2028), Pace::Hold);
+        assert_eq!(pacer.on_batch(3700), Pace::Hold);
+        assert_eq!(pacer.on_batch(3800), Pace::Reset);
+        assert_eq!(pacer.on_batch(7000), Pace::Hold);
+        assert_eq!(pacer.on_batch(7600), Pace::Reset);
+        assert!(pacer.needs_final_reset(8000));
+        assert!(!pacer.needs_final_reset(7600));
+    }
+
+    #[test]
+    fn the_number_of_rebuilds_grows_with_the_logarithm_of_the_size() {
+        let mut pacer = LoadPacer::default();
+        let mut resets = 0;
+        for total in (128..=50_000).step_by(128) {
+            if pacer.on_batch(total) == Pace::Reset {
+                resets += 1;
+            }
+        }
+        assert!(resets <= 6, "{resets} rebuilds");
     }
 }
