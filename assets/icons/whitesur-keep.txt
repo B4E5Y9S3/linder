@@ -1,0 +1,7 @@
+# Icons kept from the filtered WhiteSur directories (see update-whitesur.sh).
+# Format: "<theme directory>: <icon name> <icon name> ...". Names without the .svg suffix.
+# Whole directories that are kept entirely (places, mimes and devices, scalable + symbolic) are
+# not listed here. When code starts using a new icon name from another directory, add it here
+# and re-run the script.
+actions/symbolic: go-previous-symbolic go-next-symbolic go-up-symbolic go-down-symbolic media-eject-symbolic
+emblems/22: emblem-symbolic-link
