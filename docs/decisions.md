@@ -105,3 +105,26 @@ step docs exist before any code is written.
 Sidebar pinning (0.0.3) must persist, but the settings system lands in 0.0.7. So 0.0.3
 introduces a minimal `config` module (pins only); 0.0.7 completes it. Recorded here instead of
 reordering the approved roadmap.
+
+## D-022 · No NavigationObject; ColumnsView owns the Navigation · Accepted · 2026-12-10
+Supersedes the GObject-wrapper part of D-009. The pure `Navigation` state machine stays in core, but
+there is no `NavigationObject`: `ColumnsView` holds it, feeds it selections and applies the returned
+`NavChange`s to its widgets. Nothing else needs to observe navigation yet, and one owner is simpler and
+avoids signal re-entrancy. Revisit when tabs (0.0.7) or the path bar (0.0.3) need to observe it.
+
+## D-023 · Identity, stat and watching in the backend traits · Accepted · 2026-12-10
+`Entry::identity` is an opaque string: equal identity means the same directory even through different paths
+or symlinks (GIO: `id::filesystem` + `id::file`). `Navigation` refuses to open a folder whose identity matches
+an open column, which stops symlink cycles without canonicalizing paths in core. `Lister::stat` looks up one
+entry; `Watcher::watch` yields `WatchEvent::{Changed, Removed}` for the direct children of a directory (watching
+starts when `watch` is called). `Backend` is `Lister + Watcher`; the app only holds `Rc<dyn Backend>`.
+
+## D-024 · Large directories are loaded in paced steps · Accepted · 2026-12-10
+Up to 2,000 entries are shown as they arrive; beyond that the list view is rebuilt each time the count doubles
+and once at the end. Per-row insertion into a live `GtkListView` was the dominant cost (about 3 s for 50,000
+entries). The pacing lives in the app (`LoadPacer`); `Listing` still emits ordered changes.
+
+## D-025 · Left arrow moves focus only · Accepted · 2026-12-10
+As in Finder, the selected folder keeps its child column, so Left just focuses the parent column. Columns are
+discarded only when the selection changes. Right/Enter on a folder focuses (and selects the first item of) its
+child column; on a file they do nothing.

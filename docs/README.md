@@ -2,6 +2,7 @@
 
 | Doc | What it is |
 |---|---|
+| [keybindings.md](keybindings.md) | Current keys |
 | [roadmap.md](roadmap.md) | Ordered release steps (0.0.1 → 0.1.0) with status |
 | [architecture.md](architecture.md) | Crates, modules, data flow, threading model |
 | [decisions.md](decisions.md) | Append-only decision log (ADR style). Settled choices and why |
