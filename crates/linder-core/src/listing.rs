@@ -18,6 +18,7 @@ use futures::StreamExt;
 use crate::backend::EntryBatchStream;
 use crate::entry::Entry;
 use crate::error::CoreError;
+use crate::location::Location;
 
 /// How a [`Listing`] orders and filters entries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +50,18 @@ pub enum ListingChange {
         /// Position in the visible list after earlier changes were applied.
         index: usize,
         /// The new entry.
+        entry: Entry,
+    },
+    /// The entry at `index` was removed; later items shift up by one.
+    Remove {
+        /// Position of the removed entry.
+        index: usize,
+    },
+    /// The entry at `index` changed in place (its position did not change).
+    Update {
+        /// Position of the entry.
+        index: usize,
+        /// The entry's new state.
         entry: Entry,
     },
 }
@@ -168,6 +181,108 @@ impl Listing {
         changes
     }
 
+    /// Removes everything. Returns `[Reset]` if anything was visible.
+    pub fn clear(&self) -> Vec<ListingChange> {
+        let mut inner = self.0.borrow_mut();
+        let had_visible = !inner.visible.is_empty();
+        inner.visible.clear();
+        inner.held_back.clear();
+        if had_visible {
+            vec![ListingChange::Reset]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Removes the entry with this location, if present.
+    pub fn remove(&self, location: &Location) -> Vec<ListingChange> {
+        let mut inner = self.0.borrow_mut();
+        if let Some(index) = inner.visible.iter().position(|e| &e.location == location) {
+            inner.visible.remove(index);
+            return vec![ListingChange::Remove { index }];
+        }
+        inner.held_back.retain(|e| &e.location != location);
+        Vec::new()
+    }
+
+    /// Inserts `entry`, or replaces the existing entry with the same location, moving it if
+    /// its sort position changed. Unchanged entries produce no changes.
+    pub fn upsert(&self, entry: Entry) -> Vec<ListingChange> {
+        let mut inner = self.0.borrow_mut();
+        let config = inner.config;
+        let shown = config.show_hidden || !entry.hidden;
+        let visible_at = inner
+            .visible
+            .iter()
+            .position(|e| e.location == entry.location);
+        let held_at = match visible_at {
+            Some(_) => None,
+            None => inner
+                .held_back
+                .iter()
+                .position(|e| e.location == entry.location),
+        };
+
+        if let Some(index) = held_at {
+            inner.held_back.swap_remove(index);
+        }
+        match (visible_at, shown) {
+            (Some(index), true) => {
+                if inner.visible[index] == entry {
+                    return Vec::new();
+                }
+                inner.visible.remove(index);
+                let position = inner
+                    .visible
+                    .partition_point(|o| compare(&config, o, &entry) == Ordering::Less);
+                inner.visible.insert(position, entry.clone());
+                if position == index {
+                    vec![ListingChange::Update { index, entry }]
+                } else {
+                    vec![
+                        ListingChange::Remove { index },
+                        ListingChange::Insert {
+                            index: position,
+                            entry,
+                        },
+                    ]
+                }
+            }
+            (Some(index), false) => {
+                inner.visible.remove(index);
+                inner.held_back.push(entry);
+                vec![ListingChange::Remove { index }]
+            }
+            (None, true) => {
+                let index = inner
+                    .visible
+                    .partition_point(|o| compare(&config, o, &entry) == Ordering::Less);
+                inner.visible.insert(index, entry.clone());
+                vec![ListingChange::Insert { index, entry }]
+            }
+            (None, false) => {
+                inner.held_back.push(entry);
+                Vec::new()
+            }
+        }
+    }
+
+    /// The index of the first visible entry whose name starts with `prefix` (ignoring case),
+    /// searching from `from` to the end and then wrapping around to the start.
+    pub fn find_prefix(&self, prefix: &str, from: usize) -> Option<usize> {
+        let inner = self.0.borrow();
+        let prefix = prefix.to_lowercase();
+        let len = inner.visible.len();
+        (0..len)
+            .map(|offset| (from.min(len) + offset) % len.max(1))
+            .find(|&i| {
+                inner.visible[i]
+                    .display_name
+                    .to_lowercase()
+                    .starts_with(&prefix)
+            })
+    }
+
     /// Feeds a backend stream into the listing, calling `on_changes` after each batch.
     ///
     /// Returns when the stream ends, or with the error that ended it. Dropping the returned
@@ -276,6 +391,10 @@ mod tests {
             match change {
                 ListingChange::Reset => *mirror = listing.snapshot(),
                 ListingChange::Insert { index, entry } => mirror.insert(index, entry),
+                ListingChange::Remove { index } => {
+                    mirror.remove(index);
+                }
+                ListingChange::Update { index, entry } => mirror[index] = entry,
             }
         }
     }
@@ -394,5 +513,147 @@ mod tests {
         assert_eq!(result, Err(CoreError::PermissionDenied));
         assert_eq!(seen, 1);
         assert_eq!(listing.len(), 1);
+    }
+
+    #[test]
+    fn remove_drops_visible_and_held_back_entries() {
+        let listing = Listing::new(ListingConfig::default());
+        listing.insert_batch(vec![file("a"), file("b"), file(".h")]);
+        assert_eq!(
+            listing.remove(&file("a").location),
+            vec![ListingChange::Remove { index: 0 }]
+        );
+        assert_eq!(names(&listing), ["b"]);
+        assert!(listing.remove(&file(".h").location).is_empty());
+        assert_eq!(listing.hidden_count(), 0);
+        assert!(listing.remove(&file("nope").location).is_empty());
+    }
+
+    #[test]
+    fn upsert_inserts_updates_moves_and_ignores_unchanged() {
+        let listing = Listing::new(ListingConfig::default());
+        listing.insert_batch(vec![file("a"), file("c")]);
+
+        // New entry lands in sorted position.
+        let changes = listing.upsert(file("b"));
+        assert!(matches!(
+            changes.as_slice(),
+            [ListingChange::Insert { index: 1, .. }]
+        ));
+
+        // Same entry again: nothing to do.
+        assert!(listing.upsert(file("b")).is_empty());
+
+        // Same position, different content: an in-place update.
+        let mut bigger = file("b");
+        bigger.size = Some(9);
+        let changes = listing.upsert(bigger);
+        assert!(matches!(
+            changes.as_slice(),
+            [ListingChange::Update { index: 1, .. }]
+        ));
+
+        // A file turning into a folder moves it to the front.
+        let changes = listing.upsert(dir("b"));
+        assert!(matches!(
+            changes.as_slice(),
+            [
+                ListingChange::Remove { index: 1 },
+                ListingChange::Insert { index: 0, .. }
+            ]
+        ));
+        assert_eq!(names(&listing), ["b", "a", "c"]);
+    }
+
+    #[test]
+    fn upsert_respects_the_hidden_filter() {
+        let listing = Listing::new(ListingConfig::default());
+        assert!(listing.upsert(file(".h")).is_empty());
+        assert_eq!(listing.hidden_count(), 1);
+        listing.upsert(file("a"));
+
+        // A visible entry that becomes hidden disappears from the list.
+        let mut hidden_a = file("a");
+        hidden_a.hidden = true;
+        assert_eq!(
+            listing.upsert(hidden_a),
+            vec![ListingChange::Remove { index: 0 }]
+        );
+        assert_eq!(listing.hidden_count(), 2);
+
+        // A hidden entry that stops being hidden appears.
+        let mut shown = file(".h");
+        shown.hidden = false;
+        assert_eq!(listing.upsert(shown).len(), 1);
+        assert_eq!(names(&listing), [".h"]);
+    }
+
+    #[test]
+    fn clear_resets_once() {
+        let listing = Listing::new(ListingConfig::default());
+        assert!(listing.clear().is_empty());
+        listing.insert_batch(vec![file("a"), file(".h")]);
+        assert_eq!(listing.clear(), vec![ListingChange::Reset]);
+        assert!(listing.is_empty());
+        assert_eq!(listing.hidden_count(), 0);
+    }
+
+    #[test]
+    fn find_prefix_ignores_case_and_wraps() {
+        let listing = Listing::new(ListingConfig::default());
+        listing.insert_batch(vec![
+            file("Alpha"),
+            file("beta"),
+            file("Bravo"),
+            file("delta"),
+        ]);
+        assert_eq!(listing.find_prefix("b", 0), Some(1));
+        assert_eq!(listing.find_prefix("BR", 0), Some(2));
+        assert_eq!(
+            listing.find_prefix("b", 2),
+            Some(2),
+            "search starts at `from`"
+        );
+        assert_eq!(listing.find_prefix("a", 3), Some(0), "wraps around");
+        assert_eq!(listing.find_prefix("zzz", 0), None);
+        assert_eq!(
+            Listing::new(ListingConfig::default()).find_prefix("a", 0),
+            None
+        );
+    }
+
+    #[test]
+    fn any_mix_of_operations_replays_correctly() {
+        // Deterministic pseudo-random operations; after every step the mirror (built only from
+        // the emitted changes) must equal the listing.
+        let mut seed = 0x2545_F491_4F6C_DD1Du64;
+        let mut next = move |bound: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % bound
+        };
+        let listing = Listing::new(ListingConfig::default());
+        let mut mirror: Vec<Entry> = Vec::new();
+        for step in 0..800 {
+            let name = format!("n{}", next(40));
+            let changes = match next(6) {
+                0 => listing.remove(&file(&name).location),
+                1 => {
+                    let show = !listing.show_hidden();
+                    listing.set_show_hidden(show)
+                }
+                _ => {
+                    let entry = match next(3) {
+                        0 => dir(&name),
+                        1 => file(&format!(".{name}")),
+                        _ => file(&name),
+                    };
+                    listing.upsert(entry)
+                }
+            };
+            apply(&mut mirror, changes, &listing);
+            assert_eq!(mirror, listing.snapshot(), "diverged at step {step}");
+        }
     }
 }

@@ -7,10 +7,10 @@ use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
-use futures::StreamExt;
-use futures::stream;
+use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
+use futures::{FutureExt, StreamExt, stream};
 
-use super::{EntryBatchStream, Lister};
+use super::{EntryBatchStream, Lister, StatFuture, WatchEvent, WatchStream, Watcher};
 use crate::entry::{Entry, EntryKind, SymlinkInfo};
 use crate::error::CoreError;
 use crate::location::Location;
@@ -28,10 +28,25 @@ enum Node {
     Special,
 }
 
-/// An in-memory filesystem. Cloning gives another handle to the same tree.
+type Nodes = BTreeMap<PathBuf, Node>;
+
+#[derive(Debug)]
+struct Watch {
+    dir: PathBuf,
+    sender: UnboundedSender<WatchEvent>,
+}
+
+#[derive(Debug)]
+struct State {
+    nodes: Nodes,
+    watches: Vec<Watch>,
+}
+
+/// An in-memory filesystem. Cloning gives another handle to the same tree. Changes made through
+/// the `add_*`, `remove` and `rename` methods are reported to watchers.
 #[derive(Debug, Clone)]
 pub struct FakeBackend {
-    nodes: Rc<RefCell<BTreeMap<PathBuf, Node>>>,
+    state: Rc<RefCell<State>>,
 }
 
 impl Default for FakeBackend {
@@ -46,34 +61,27 @@ impl FakeBackend {
         let mut nodes = BTreeMap::new();
         nodes.insert(PathBuf::from("/"), Node::Dir { denied: false });
         Self {
-            nodes: Rc::new(RefCell::new(nodes)),
+            state: Rc::new(RefCell::new(State {
+                nodes,
+                watches: Vec::new(),
+            })),
         }
     }
 
     /// Adds a directory (and any missing parents).
     pub fn add_dir(&self, path: impl AsRef<Path>) {
-        let path = path.as_ref();
-        self.ensure_parents(path);
-        self.nodes
-            .borrow_mut()
-            .insert(path.to_path_buf(), Node::Dir { denied: false });
+        self.insert(path.as_ref(), Node::Dir { denied: false });
     }
 
     /// Adds a regular file of the given size (and any missing parent directories).
     pub fn add_file(&self, path: impl AsRef<Path>, size: u64) {
-        let path = path.as_ref();
-        self.ensure_parents(path);
-        self.nodes
-            .borrow_mut()
-            .insert(path.to_path_buf(), Node::File { size });
+        self.insert(path.as_ref(), Node::File { size });
     }
 
     /// Adds a symbolic link. `target` is stored verbatim and may be relative.
     pub fn add_symlink(&self, path: impl AsRef<Path>, target: impl AsRef<Path>) {
-        let path = path.as_ref();
-        self.ensure_parents(path);
-        self.nodes.borrow_mut().insert(
-            path.to_path_buf(),
+        self.insert(
+            path.as_ref(),
             Node::Symlink {
                 target: target.as_ref().to_path_buf(),
             },
@@ -82,27 +90,74 @@ impl FakeBackend {
 
     /// Adds a special file (FIFO, socket, device).
     pub fn add_special(&self, path: impl AsRef<Path>) {
-        let path = path.as_ref();
-        self.ensure_parents(path);
-        self.nodes
-            .borrow_mut()
-            .insert(path.to_path_buf(), Node::Special);
+        self.insert(path.as_ref(), Node::Special);
     }
 
     /// Makes an existing directory unreadable, so listing it fails with `PermissionDenied`.
     pub fn deny_read(&self, path: impl AsRef<Path>) {
-        if let Some(Node::Dir { denied }) = self.nodes.borrow_mut().get_mut(path.as_ref()) {
+        if let Some(Node::Dir { denied }) = self.state.borrow_mut().nodes.get_mut(path.as_ref()) {
             *denied = true;
         }
     }
 
-    fn ensure_parents(&self, path: &Path) {
-        let mut nodes = self.nodes.borrow_mut();
+    /// Removes an item and everything below it.
+    pub fn remove(&self, path: impl AsRef<Path>) {
+        let path = path.as_ref();
+        let mut state = self.state.borrow_mut();
+        let doomed: Vec<PathBuf> = state
+            .nodes
+            .keys()
+            .filter(|p| p.starts_with(path))
+            .cloned()
+            .collect();
+        for p in doomed {
+            state.nodes.remove(&p);
+        }
+        notify(&mut state, path, WatchEvent::Removed(Location::local(path)));
+    }
+
+    /// Moves an item (and everything below it) to a new path.
+    pub fn rename(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) {
+        let (from, to) = (from.as_ref(), to.as_ref());
+        let mut state = self.state.borrow_mut();
+        let moved: Vec<(PathBuf, Node)> = state
+            .nodes
+            .iter()
+            .filter(|(p, _)| p.starts_with(from))
+            .map(|(p, n)| (p.clone(), n.clone()))
+            .collect();
+        for (p, _) in &moved {
+            state.nodes.remove(p);
+        }
+        for (p, node) in moved {
+            let relative = p.strip_prefix(from).expect("filtered by prefix");
+            state.nodes.insert(to.join(relative), node);
+        }
+        notify(&mut state, from, WatchEvent::Removed(Location::local(from)));
+        notify(&mut state, to, WatchEvent::Changed(Location::local(to)));
+    }
+
+    fn insert(&self, path: &Path, node: Node) {
+        let mut state = self.state.borrow_mut();
         for ancestor in path.ancestors().skip(1) {
-            nodes
+            state
+                .nodes
                 .entry(ancestor.to_path_buf())
                 .or_insert(Node::Dir { denied: false });
         }
+        state.nodes.insert(path.to_path_buf(), node);
+        notify(&mut state, path, WatchEvent::Changed(Location::local(path)));
+    }
+}
+
+/// Sends `event` to everyone watching the parent directory of `path`.
+fn notify(state: &mut State, path: &Path, event: WatchEvent) {
+    let Some(parent) = path.parent() else { return };
+    state
+        .watches
+        .retain(|w| !w.sender.is_closed() || w.dir != parent);
+    for watch in state.watches.iter().filter(|w| w.dir == parent) {
+        let _ = watch.sender.unbounded_send(event.clone());
     }
 }
 
@@ -123,7 +178,7 @@ fn normalize(path: &Path) -> PathBuf {
 
 /// Follows symlinks starting at `path`. Returns the final path and node, or `None` if the chain
 /// ends at a missing node or is too long.
-fn resolve(nodes: &BTreeMap<PathBuf, Node>, path: &Path) -> Option<(PathBuf, Node)> {
+fn resolve(nodes: &Nodes, path: &Path) -> Option<(PathBuf, Node)> {
     let mut current = path.to_path_buf();
     for _ in 0..MAX_SYMLINK_HOPS {
         match nodes.get(&current)? {
@@ -137,34 +192,35 @@ fn resolve(nodes: &BTreeMap<PathBuf, Node>, path: &Path) -> Option<(PathBuf, Nod
     None
 }
 
-fn entry_for(nodes: &BTreeMap<PathBuf, Node>, dir: &Location, name: &OsStr, path: &Path) -> Entry {
-    let location = dir.child(name);
-    let node = nodes.get(path).expect("child comes from the same map");
+/// Builds the entry for the node stored at `path`, to be known to callers as `location`.
+fn entry_at(nodes: &Nodes, location: Location, path: &Path) -> Option<Entry> {
+    let node = nodes.get(path)?;
+    let resolved = resolve(nodes, path);
     let kind = match node {
         Node::File { .. } => EntryKind::File,
         Node::Dir { .. } => EntryKind::Dir,
         Node::Special => EntryKind::Special,
-        Node::Symlink { target } => {
-            let resolved = resolve(nodes, path);
-            EntryKind::Symlink(SymlinkInfo {
-                target: Some(target.clone()),
-                broken: resolved.is_none(),
-                points_to_dir: matches!(resolved, Some((_, Node::Dir { .. }))),
-            })
-        }
+        Node::Symlink { target } => EntryKind::Symlink(SymlinkInfo {
+            target: Some(target.clone()),
+            broken: resolved.is_none(),
+            points_to_dir: matches!(resolved, Some((_, Node::Dir { .. }))),
+        }),
     };
+    let hidden = location
+        .file_name()
+        .is_some_and(|n: &OsStr| n.as_encoded_bytes().starts_with(b"."));
     let mut entry = Entry::new(location, kind);
-    entry.hidden = name.as_encoded_bytes().starts_with(b".");
+    entry.hidden = hidden;
     if let Node::File { size } = node {
         entry.size = Some(*size);
     }
-    entry
+    entry.identity = resolved.map(|(real, _)| format!("fake:{}", real.display()));
+    Some(entry)
 }
 
 impl Lister for FakeBackend {
     fn list(&self, dir: &Location) -> EntryBatchStream {
-        let result = self.list_all(dir);
-        match result {
+        match self.list_all(dir) {
             Err(e) => stream::iter([Err(e)]).boxed_local(),
             Ok(entries) => {
                 let batches: Vec<_> = entries
@@ -175,13 +231,23 @@ impl Lister for FakeBackend {
             }
         }
     }
+
+    fn stat(&self, location: &Location) -> StatFuture {
+        let result = (|| {
+            let path = location.local_path().ok_or(CoreError::NotFound)?;
+            let state = self.state.borrow();
+            entry_at(&state.nodes, location.clone(), path).ok_or(CoreError::NotFound)
+        })();
+        async move { result }.boxed_local()
+    }
 }
 
 impl FakeBackend {
     fn list_all(&self, dir: &Location) -> Result<Vec<Entry>, CoreError> {
-        let nodes = self.nodes.borrow();
+        let state = self.state.borrow();
+        let nodes = &state.nodes;
         let requested = dir.local_path().ok_or(CoreError::NotFound)?;
-        let (resolved, node) = resolve(&nodes, requested).ok_or(CoreError::NotFound)?;
+        let (resolved, node) = resolve(nodes, requested).ok_or(CoreError::NotFound)?;
         match node {
             Node::Dir { denied: true } => return Err(CoreError::PermissionDenied),
             Node::Dir { denied: false } => {}
@@ -192,9 +258,23 @@ impl FakeBackend {
             .filter(|p| p.parent() == Some(resolved.as_path()))
             .filter_map(|p| {
                 let name = p.file_name()?;
-                Some(entry_for(&nodes, dir, name, p))
+                entry_at(nodes, dir.child(name), p)
             })
             .collect();
         Ok(entries)
+    }
+}
+
+impl Watcher for FakeBackend {
+    fn watch(&self, dir: &Location) -> WatchStream {
+        let Some(path) = dir.local_path() else {
+            return stream::iter([Err(CoreError::NotFound)]).boxed_local();
+        };
+        let (sender, receiver): (_, UnboundedReceiver<WatchEvent>) = unbounded();
+        self.state.borrow_mut().watches.push(Watch {
+            dir: path.to_path_buf(),
+            sender,
+        });
+        receiver.map(Ok).boxed_local()
     }
 }

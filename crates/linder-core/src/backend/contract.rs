@@ -9,23 +9,27 @@ use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use futures::StreamExt;
 
 use super::fake::FakeBackend;
-use super::{EntryBatchStream, Lister};
+use super::{EntryBatchStream, Lister, WatchEvent, WatchStream, Watcher};
 use crate::entry::{Entry, EntryKind};
 use crate::error::CoreError;
 use crate::location::Location;
-use crate::testutil::block_on;
+use crate::testutil::{block_on, in_context, next_with_timeout, sleep};
 
 /// A place with files in it, plus the backend that can list it.
 trait World {
     fn lister(&self) -> Box<dyn Lister>;
+    fn watcher(&self) -> Box<dyn Watcher>;
     fn root(&self) -> Location;
     fn add_dir(&mut self, rel: &Path);
     fn add_file(&mut self, rel: &Path, size: u64);
     fn add_symlink(&mut self, rel: &Path, target: &Path);
+    fn remove(&mut self, rel: &Path);
+    fn rename(&mut self, from: &Path, to: &Path);
     /// Returns false when the world cannot create a FIFO.
     fn add_fifo(&mut self, rel: &Path) -> bool;
     /// Makes a directory unreadable. Returns false when that cannot be simulated
@@ -56,6 +60,9 @@ impl World for FakeWorld {
     fn lister(&self) -> Box<dyn Lister> {
         Box::new(self.backend.clone())
     }
+    fn watcher(&self) -> Box<dyn Watcher> {
+        Box::new(self.backend.clone())
+    }
     fn root(&self) -> Location {
         self.backend.add_dir("/world");
         Location::local("/world")
@@ -68,6 +75,12 @@ impl World for FakeWorld {
     }
     fn add_symlink(&mut self, rel: &Path, target: &Path) {
         self.backend.add_symlink(self.path(rel), target);
+    }
+    fn remove(&mut self, rel: &Path) {
+        self.backend.remove(self.path(rel));
+    }
+    fn rename(&mut self, from: &Path, to: &Path) {
+        self.backend.rename(self.path(from), self.path(to));
     }
     fn add_fifo(&mut self, rel: &Path) -> bool {
         self.backend.add_special(self.path(rel));
@@ -113,6 +126,9 @@ impl World for DiskWorld {
     fn lister(&self) -> Box<dyn Lister> {
         Box::new(super::gio::GioBackend::new())
     }
+    fn watcher(&self) -> Box<dyn Watcher> {
+        Box::new(super::gio::GioBackend::new())
+    }
     fn root(&self) -> Location {
         Location::local(self.tmp.path())
     }
@@ -128,6 +144,17 @@ impl World for DiskWorld {
         let path = self.path(rel);
         std::fs::create_dir_all(path.parent().expect("parent")).expect("create parents");
         std::os::unix::fs::symlink(target, path).expect("create symlink");
+    }
+    fn remove(&mut self, rel: &Path) {
+        let path = self.path(rel);
+        if path.is_dir() {
+            std::fs::remove_dir_all(path).expect("remove dir");
+        } else {
+            std::fs::remove_file(path).expect("remove file");
+        }
+    }
+    fn rename(&mut self, from: &Path, to: &Path) {
+        std::fs::rename(self.path(from), self.path(to)).expect("rename");
     }
     fn add_fifo(&mut self, rel: &Path) -> bool {
         std::process::Command::new("mkfifo")
@@ -345,6 +372,110 @@ fn dropping_the_stream_early_is_harmless(w: &mut dyn World) {
     });
 }
 
+fn stat_describes_single_entries(w: &mut dyn World) {
+    w.add_dir(Path::new("d"));
+    w.add_file(Path::new("f"), 3);
+    w.add_symlink(Path::new("to_dir"), Path::new("d"));
+    w.add_symlink(Path::new("broken"), Path::new("missing"));
+    let lister = w.lister();
+    let root = w.root();
+    let stat = |rel: &str| {
+        let location = if rel.is_empty() {
+            root.clone()
+        } else {
+            root.child(OsStr::new(rel))
+        };
+        let result = block_on(lister.stat(&location));
+        (location, result)
+    };
+
+    let (location, file) = stat("f");
+    let file = file.expect("stat of a file");
+    assert_eq!(file.location, location);
+    assert_eq!(file.kind, EntryKind::File);
+    assert_eq!(file.size, Some(3));
+
+    let (_, dir) = stat("d");
+    assert_eq!(dir.expect("stat of a directory").kind, EntryKind::Dir);
+
+    let (_, top) = stat("");
+    let top = top.expect("stat of the listed root");
+    assert_eq!(top.kind, EntryKind::Dir);
+    assert_eq!(top.location, root);
+
+    let (_, link) = stat("to_dir");
+    assert!(matches!(
+        link.expect("stat of a link").kind,
+        EntryKind::Symlink(info) if info.points_to_dir && !info.broken
+    ));
+    let (_, broken) = stat("broken");
+    assert!(matches!(
+        broken.expect("stat of a broken link").kind,
+        EntryKind::Symlink(info) if info.broken
+    ));
+
+    assert_eq!(stat("missing").1, Err(CoreError::NotFound));
+}
+
+fn identities_match_across_links_and_listings(w: &mut dyn World) {
+    w.add_dir(Path::new("d"));
+    w.add_dir(Path::new("e"));
+    w.add_symlink(Path::new("to_d"), Path::new("d"));
+    let entries = list_ok(w, "");
+    let id = |name: &str| {
+        find(&entries, name)
+            .identity
+            .clone()
+            .unwrap_or_else(|| panic!("{name} should have an identity"))
+    };
+    assert_eq!(id("d"), id("to_d"), "a link shares its target's identity");
+    assert_ne!(id("d"), id("e"), "different directories differ");
+
+    let statted = block_on(w.lister().stat(&find(&entries, "d").location)).expect("stat");
+    assert_eq!(statted.identity, Some(id("d")), "stat agrees with listing");
+}
+
+fn expect_event(events: &mut WatchStream, wanted: WatchEvent) {
+    block_on(async {
+        loop {
+            match next_with_timeout(events, Duration::from_secs(5)).await {
+                Some(Ok(event)) if event == wanted => return,
+                Some(Ok(_)) => continue,
+                Some(Err(e)) => panic!("watch failed while waiting for {wanted:?}: {e}"),
+                None => panic!("timed out waiting for {wanted:?}"),
+            }
+        }
+    });
+}
+
+fn watching_reports_created_removed_and_renamed_items(w: &mut dyn World) {
+    w.add_file(Path::new("existing"), 1);
+    let root = w.root();
+    let mut events = w.watcher().watch(&root);
+    block_on(sleep(Duration::from_millis(300)));
+    let child = |name: &str| root.child(OsStr::new(name));
+
+    w.add_file(Path::new("new"), 1);
+    expect_event(&mut events, WatchEvent::Changed(child("new")));
+
+    w.remove(Path::new("new"));
+    expect_event(&mut events, WatchEvent::Removed(child("new")));
+
+    w.add_file(Path::new("old"), 1);
+    expect_event(&mut events, WatchEvent::Changed(child("old")));
+    w.rename(Path::new("old"), Path::new("renamed"));
+    expect_event(&mut events, WatchEvent::Removed(child("old")));
+    expect_event(&mut events, WatchEvent::Changed(child("renamed")));
+}
+
+fn dropping_a_watch_is_harmless(w: &mut dyn World) {
+    let root = w.root();
+    let events = w.watcher().watch(&root);
+    drop(events);
+    w.add_file(Path::new("after-drop"), 1);
+    block_on(sleep(Duration::from_millis(100)));
+}
+
 type Case = (&'static str, fn(&mut dyn World));
 
 const CASES: &[Case] = &[
@@ -386,6 +517,19 @@ const CASES: &[Case] = &[
         "dropping_the_stream_early_is_harmless",
         dropping_the_stream_early_is_harmless,
     ),
+    (
+        "stat_describes_single_entries",
+        stat_describes_single_entries,
+    ),
+    (
+        "identities_match_across_links_and_listings",
+        identities_match_across_links_and_listings,
+    ),
+    (
+        "watching_reports_created_removed_and_renamed_items",
+        watching_reports_created_removed_and_renamed_items,
+    ),
+    ("dropping_a_watch_is_harmless", dropping_a_watch_is_harmless),
 ];
 
 /// Runs every case against a fresh world and reports all failures with the case name.
@@ -393,8 +537,9 @@ fn run_all(make: impl Fn() -> Box<dyn World>) {
     let mut failed = Vec::new();
     for (name, case) in CASES {
         let mut world = make();
-        let result =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| case(world.as_mut())));
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            in_context(|| case(world.as_mut()))
+        }));
         if result.is_err() {
             failed.push(*name);
         }

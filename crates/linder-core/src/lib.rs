@@ -13,6 +13,7 @@ pub mod location;
 pub mod navigation;
 pub mod paths;
 pub mod telemetry;
+pub mod typeahead;
 
 #[cfg(test)]
 mod testutil;
@@ -22,6 +23,7 @@ pub use error::{CoreError, ErrorKind};
 pub use listing::{Listing, ListingChange, ListingConfig};
 pub use location::{Location, Scheme};
 pub use navigation::{NavChange, NavColumn, Navigation};
+pub use typeahead::TypeAhead;
 
 /// Reverse-DNS application ID. Names the `.desktop` file, the icon and the XDG directories.
 pub const APP_ID: &str = "io.github.B4E5Y9S3.Linder";
