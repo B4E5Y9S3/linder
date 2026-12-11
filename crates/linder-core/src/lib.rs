@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 pub mod backend;
+pub mod config;
 pub mod entry;
 pub mod error;
 pub mod listing;
@@ -18,11 +19,12 @@ pub mod typeahead;
 #[cfg(test)]
 mod testutil;
 
+pub use config::Settings;
 pub use entry::{Entry, EntryKind, SymlinkInfo};
 pub use error::{CoreError, ErrorKind};
 pub use listing::{Listing, ListingChange, ListingConfig};
 pub use location::{Location, Scheme};
-pub use navigation::{NavChange, NavColumn, Navigation};
+pub use navigation::{History, NavChange, NavColumn, Navigation, Place};
 pub use typeahead::TypeAhead;
 
 /// Reverse-DNS application ID. Names the `.desktop` file, the icon and the XDG directories.

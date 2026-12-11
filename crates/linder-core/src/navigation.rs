@@ -39,6 +39,123 @@ impl NavColumn {
     }
 }
 
+/// Where the user is: the first column's folder and the chain of folders opened after it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    /// The folder shown by the first column.
+    pub root: Location,
+    /// The folders shown by the following columns, each inside the previous one.
+    pub path: Vec<Location>,
+}
+
+impl Place {
+    /// A place with only a first column.
+    pub fn new(root: Location) -> Self {
+        Self {
+            root,
+            path: Vec::new(),
+        }
+    }
+
+    /// The deepest folder, which is what the window title and path bar show.
+    pub fn current_dir(&self) -> &Location {
+        self.path.last().unwrap_or(&self.root)
+    }
+
+    /// Every column's folder, first column first.
+    pub fn dirs(&self) -> impl Iterator<Item = &Location> {
+        std::iter::once(&self.root).chain(self.path.iter())
+    }
+
+    /// The same place seen from a folder above the first column: `ancestor` becomes the first
+    /// column and the folders between it and the old first column become columns of their
+    /// own. `None` if `ancestor` is not a proper ancestor of the first column.
+    pub fn reroot(&self, ancestor: &Location) -> Option<Place> {
+        let mut between = Vec::new();
+        let mut current = self.root.clone();
+        loop {
+            let parent = current.parent()?;
+            between.push(current);
+            if &parent == ancestor {
+                break;
+            }
+            current = parent;
+        }
+        between.reverse();
+        between.extend(self.path.iter().cloned());
+        Some(Place {
+            root: ancestor.clone(),
+            path: between,
+        })
+    }
+}
+
+/// Back/forward history of [`Place`]s.
+#[derive(Debug, Default)]
+pub struct History {
+    entries: Vec<Place>,
+    cursor: usize,
+}
+
+/// Most places remembered.
+const HISTORY_LIMIT: usize = 100;
+
+impl History {
+    /// An empty history.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The place the history is currently at.
+    pub fn current(&self) -> Option<&Place> {
+        self.entries.get(self.cursor)
+    }
+
+    /// Records a newly visited place. Repeating the current place does nothing; visiting
+    /// something new drops everything that was "forward".
+    pub fn record(&mut self, place: Place) {
+        if self.current() == Some(&place) {
+            return;
+        }
+        if !self.entries.is_empty() {
+            self.entries.truncate(self.cursor + 1);
+        }
+        self.entries.push(place);
+        if self.entries.len() > HISTORY_LIMIT {
+            self.entries.remove(0);
+        }
+        self.cursor = self.entries.len() - 1;
+    }
+
+    /// Whether there is an earlier place.
+    pub fn can_go_back(&self) -> bool {
+        self.cursor > 0
+    }
+
+    /// Whether there is a later place.
+    pub fn can_go_forward(&self) -> bool {
+        self.cursor + 1 < self.entries.len()
+    }
+
+    /// Steps back and returns the place to show.
+    pub fn back(&mut self) -> Option<&Place> {
+        if !self.can_go_back() {
+            return None;
+        }
+        self.cursor -= 1;
+        self.current()
+    }
+
+    /// Steps forward and returns the place to show.
+    pub fn forward(&mut self) -> Option<&Place> {
+        if !self.can_go_forward() {
+            return None;
+        }
+        self.cursor += 1;
+        self.current()
+    }
+}
+
 /// A change the UI must apply. Apply in the order returned.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -80,6 +197,36 @@ impl Navigation {
                 refused: false,
             }],
         }
+    }
+
+    /// A stack showing `place`: one column per folder, each with the next folder selected.
+    /// Identities are unknown until [`set_identity`](Self::set_identity) fills them in.
+    pub fn from_place(place: &Place) -> Self {
+        let dirs: Vec<&Location> = place.dirs().collect();
+        let columns = dirs
+            .iter()
+            .enumerate()
+            .map(|(i, dir)| NavColumn {
+                dir: (*dir).clone(),
+                identity: None,
+                selected: dirs.get(i + 1).map(|next| (*next).clone()),
+                refused: false,
+            })
+            .collect();
+        Self { columns }
+    }
+
+    /// Where the stack currently is.
+    pub fn place(&self) -> Place {
+        Place {
+            root: self.columns[0].dir.clone(),
+            path: self.columns[1..].iter().map(|c| c.dir.clone()).collect(),
+        }
+    }
+
+    /// The index of the column showing `dir`.
+    pub fn column_of(&self, dir: &Location) -> Option<usize> {
+        self.columns.iter().position(|c| &c.dir == dir)
     }
 
     /// Number of columns (at least one).
@@ -337,6 +484,94 @@ mod tests {
         );
         assert!(n.select(0, Some(&link)).is_empty());
         assert_eq!(n.column_count(), 1);
+    }
+
+    fn dir(path: &str) -> Location {
+        Location::local(path)
+    }
+
+    #[test]
+    fn a_place_describes_the_column_stack_and_can_rebuild_it() {
+        let mut n = nav();
+        n.select(0, Some(&folder("/r/a", Some("a"))));
+        n.select(1, Some(&folder("/r/a/b", Some("b"))));
+        let place = n.place();
+        assert_eq!(place.root, dir("/r"));
+        assert_eq!(place.path, vec![dir("/r/a"), dir("/r/a/b")]);
+        assert_eq!(place.current_dir(), &dir("/r/a/b"));
+
+        let rebuilt = Navigation::from_place(&place);
+        assert_eq!(rebuilt.column_count(), 3);
+        assert_eq!(rebuilt.column(0).unwrap().selected(), Some(&dir("/r/a")));
+        assert_eq!(rebuilt.column(1).unwrap().selected(), Some(&dir("/r/a/b")));
+        assert_eq!(rebuilt.column(2).unwrap().selected(), None);
+        assert_eq!(rebuilt.place(), place);
+        assert_eq!(rebuilt.column_of(&dir("/r/a/b")), Some(2));
+        assert_eq!(rebuilt.column_of(&dir("/elsewhere")), None);
+    }
+
+    #[test]
+    fn reroot_adds_the_folders_between_the_ancestor_and_the_old_root() {
+        let place = Place {
+            root: dir("/a/b/c"),
+            path: vec![dir("/a/b/c/d")],
+        };
+        let up = place.reroot(&dir("/a")).unwrap();
+        assert_eq!(up.root, dir("/a"));
+        assert_eq!(up.path, vec![dir("/a/b"), dir("/a/b/c"), dir("/a/b/c/d")]);
+        assert_eq!(up.current_dir(), place.current_dir());
+        assert_eq!(place.reroot(&dir("/a/b")).unwrap().path.len(), 2);
+    }
+
+    #[test]
+    fn reroot_refuses_folders_that_are_not_ancestors() {
+        let place = Place::new(dir("/a/b"));
+        assert_eq!(place.reroot(&dir("/a/b")), None, "not a *proper* ancestor");
+        assert_eq!(place.reroot(&dir("/x")), None);
+        assert_eq!(place.reroot(&dir("/a/b/c")), None);
+    }
+
+    #[test]
+    fn history_goes_back_and_forward_and_forgets_the_future() {
+        let mut h = History::new();
+        assert!(!h.can_go_back() && !h.can_go_forward());
+        h.record(Place::new(dir("/a")));
+        h.record(Place::new(dir("/b")));
+        h.record(Place::new(dir("/c")));
+        assert!(h.can_go_back() && !h.can_go_forward());
+
+        assert_eq!(h.back().unwrap().root, dir("/b"));
+        assert_eq!(h.back().unwrap().root, dir("/a"));
+        assert!(h.back().is_none());
+        assert_eq!(h.forward().unwrap().root, dir("/b"));
+
+        h.record(Place::new(dir("/x")));
+        assert!(
+            !h.can_go_forward(),
+            "recording a new place drops the forward entries"
+        );
+        assert_eq!(h.back().unwrap().root, dir("/b"));
+    }
+
+    #[test]
+    fn recording_the_current_place_again_changes_nothing() {
+        let mut h = History::new();
+        h.record(Place::new(dir("/a")));
+        h.record(Place::new(dir("/a")));
+        assert!(!h.can_go_back());
+    }
+
+    #[test]
+    fn history_keeps_only_the_most_recent_places() {
+        let mut h = History::new();
+        for i in 0..250 {
+            h.record(Place::new(dir(&format!("/d{i}"))));
+        }
+        let mut steps = 0;
+        while h.back().is_some() {
+            steps += 1;
+        }
+        assert_eq!(steps, HISTORY_LIMIT - 1);
     }
 
     #[test]

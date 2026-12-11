@@ -10,7 +10,10 @@ use std::rc::Rc;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use futures::{FutureExt, StreamExt, stream};
 
-use super::{EntryBatchStream, Lister, StatFuture, WatchEvent, WatchStream, Watcher};
+use super::{
+    EjectFuture, EntryBatchStream, Lister, StatFuture, Volume, VolumeStream, Volumes, WatchEvent,
+    WatchStream, Watcher,
+};
 use crate::entry::{Entry, EntryKind, SymlinkInfo};
 use crate::error::CoreError;
 use crate::location::Location;
@@ -40,6 +43,8 @@ struct Watch {
 struct State {
     nodes: Nodes,
     watches: Vec<Watch>,
+    volumes: Vec<Volume>,
+    volume_watchers: Vec<UnboundedSender<Vec<Volume>>>,
 }
 
 /// An in-memory filesystem. Cloning gives another handle to the same tree. Changes made through
@@ -64,6 +69,8 @@ impl FakeBackend {
             state: Rc::new(RefCell::new(State {
                 nodes,
                 watches: Vec::new(),
+                volumes: Vec::new(),
+                volume_watchers: Vec::new(),
             })),
         }
     }
@@ -91,6 +98,21 @@ impl FakeBackend {
     /// Adds a special file (FIFO, socket, device).
     pub fn add_special(&self, path: impl AsRef<Path>) {
         self.insert(path.as_ref(), Node::Special);
+    }
+
+    /// Adds a mounted volume and tells everyone watching the volume list.
+    pub fn add_volume(&self, volume: Volume) {
+        let mut state = self.state.borrow_mut();
+        state.volumes.retain(|v| v.id != volume.id);
+        state.volumes.push(volume);
+        publish_volumes(&mut state);
+    }
+
+    /// Removes a volume by id and tells everyone watching the volume list.
+    pub fn remove_volume(&self, id: &str) {
+        let mut state = self.state.borrow_mut();
+        state.volumes.retain(|v| v.id != id);
+        publish_volumes(&mut state);
     }
 
     /// Makes an existing directory unreadable, so listing it fails with `PermissionDenied`.
@@ -148,6 +170,13 @@ impl FakeBackend {
         state.nodes.insert(path.to_path_buf(), node);
         notify(&mut state, path, WatchEvent::Changed(Location::local(path)));
     }
+}
+
+fn publish_volumes(state: &mut State) {
+    let volumes = state.volumes.clone();
+    state
+        .volume_watchers
+        .retain(|w| w.unbounded_send(volumes.clone()).is_ok());
 }
 
 /// Sends `event` to everyone watching the parent directory of `path`.
@@ -276,5 +305,65 @@ impl Watcher for FakeBackend {
             sender,
         });
         receiver.map(Ok).boxed_local()
+    }
+}
+
+impl Volumes for FakeBackend {
+    fn watch_volumes(&self) -> VolumeStream {
+        let (sender, receiver) = unbounded();
+        let mut state = self.state.borrow_mut();
+        let _ = sender.unbounded_send(state.volumes.clone());
+        state.volume_watchers.push(sender);
+        receiver.boxed_local()
+    }
+
+    fn eject(&self, id: &str) -> EjectFuture {
+        let known = self.state.borrow().volumes.iter().any(|v| v.id == id);
+        if known {
+            self.remove_volume(id);
+        }
+        let result = if known {
+            Ok(())
+        } else {
+            Err(CoreError::NotFound)
+        };
+        async move { result }.boxed_local()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn usb(id: &str) -> Volume {
+        Volume {
+            id: id.into(),
+            name: format!("Drive {id}"),
+            location: Location::local(format!("/run/media/u/{id}")),
+            icon_name: "drive-removable-media-usb".into(),
+            can_eject: true,
+        }
+    }
+
+    #[test]
+    fn volume_watchers_get_the_current_list_then_every_change() {
+        let backend = FakeBackend::new();
+        backend.add_volume(usb("a"));
+        let mut stream = backend.watch_volumes();
+        let next = |s: &mut VolumeStream| crate::testutil::block_on(s.next()).unwrap();
+        assert_eq!(next(&mut stream), vec![usb("a")]);
+        backend.add_volume(usb("b"));
+        assert_eq!(next(&mut stream).len(), 2);
+        crate::testutil::block_on(backend.eject("a")).unwrap();
+        assert_eq!(next(&mut stream), vec![usb("b")]);
+    }
+
+    #[test]
+    fn ejecting_an_unknown_volume_is_not_found() {
+        let backend = FakeBackend::new();
+        assert_eq!(
+            crate::testutil::block_on(backend.eject("nope")),
+            Err(CoreError::NotFound)
+        );
     }
 }

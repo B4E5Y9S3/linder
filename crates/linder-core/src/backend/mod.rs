@@ -63,7 +63,38 @@ pub trait Watcher {
     fn watch(&self, dir: &Location) -> WatchStream;
 }
 
-/// Everything the UI needs from a backend.
-pub trait Backend: Lister + Watcher {}
+/// A mounted drive or similar, as the sidebar shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Volume {
+    /// Opaque identifier, stable while the volume stays mounted. Pass it to [`Volumes::eject`].
+    pub id: String,
+    /// Name to show to people.
+    pub name: String,
+    /// The folder the volume is mounted at.
+    pub location: Location,
+    /// A themed icon name for the kind of drive (for example `drive-removable-media-usb`).
+    pub icon_name: String,
+    /// Whether the volume can be unmounted or ejected.
+    pub can_eject: bool,
+}
 
-impl<T: Lister + Watcher + ?Sized> Backend for T {}
+/// A stream of the complete list of volumes: the current list first, then the new complete list
+/// whenever something is mounted, unmounted or changed. Dropping it stops watching.
+pub type VolumeStream = LocalBoxStream<'static, Vec<Volume>>;
+
+/// The result of ejecting a volume.
+pub type EjectFuture = LocalBoxFuture<'static, Result<(), CoreError>>;
+
+/// Mounted volumes.
+pub trait Volumes {
+    /// Watches the list of mounted volumes. Watching begins when this is called.
+    fn watch_volumes(&self) -> VolumeStream;
+
+    /// Unmounts a volume, and ejects the device if it can be ejected.
+    fn eject(&self, id: &str) -> EjectFuture;
+}
+
+/// Everything the UI needs from a backend.
+pub trait Backend: Lister + Watcher + Volumes {}
+
+impl<T: Lister + Watcher + Volumes + ?Sized> Backend for T {}

@@ -28,6 +28,13 @@ pub enum CoreError {
     /// The operation was cancelled.
     #[error("operation cancelled")]
     Cancelled,
+    /// This kind of location needs software that is not available (for example the trash
+    /// needs the gvfs daemon).
+    #[error("not supported on this system")]
+    Unsupported,
+    /// The resource is in use (for example a drive that cannot be unmounted right now).
+    #[error("resource busy")]
+    Busy,
     /// Anything else. The message comes from the backend and may contain file names.
     #[error("{0}")]
     Other(String),
@@ -46,6 +53,10 @@ pub enum ErrorKind {
     NoSpace,
     /// See [`CoreError::Cancelled`].
     Cancelled,
+    /// See [`CoreError::Busy`].
+    Busy,
+    /// See [`CoreError::Unsupported`].
+    Unsupported,
     /// See [`CoreError::Other`].
     Other,
 }
@@ -59,7 +70,22 @@ impl CoreError {
             Self::NotADirectory => ErrorKind::NotADirectory,
             Self::NoSpace => ErrorKind::NoSpace,
             Self::Cancelled => ErrorKind::Cancelled,
+            Self::Busy => ErrorKind::Busy,
+            Self::Unsupported => ErrorKind::Unsupported,
             Self::Other(_) => ErrorKind::Other,
+        }
+    }
+}
+
+impl From<std::io::Error> for CoreError {
+    fn from(e: std::io::Error) -> Self {
+        use std::io::ErrorKind as Io;
+        match e.kind() {
+            Io::NotFound => Self::NotFound,
+            Io::PermissionDenied => Self::PermissionDenied,
+            Io::NotADirectory => Self::NotADirectory,
+            Io::StorageFull => Self::NoSpace,
+            _ => Self::Other(e.to_string()),
         }
     }
 }

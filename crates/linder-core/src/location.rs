@@ -17,6 +17,8 @@ use std::path::{Path, PathBuf};
 pub enum Scheme {
     /// A path on a locally mounted filesystem.
     Local,
+    /// The user's trash. Items are named relative to the trash root.
+    Trash,
 }
 
 /// The identity of a file or directory. Cheap to clone; opaque to the UI.
@@ -32,6 +34,14 @@ impl Location {
         Self {
             scheme: Scheme::Local,
             path: path.into(),
+        }
+    }
+
+    /// The root of the user's trash.
+    pub fn trash() -> Self {
+        Self {
+            scheme: Scheme::Trash,
+            path: PathBuf::from("/"),
         }
     }
 
@@ -65,7 +75,14 @@ impl Location {
     pub fn local_path(&self) -> Option<&Path> {
         match self.scheme {
             Scheme::Local => Some(&self.path),
+            Scheme::Trash => None,
         }
+    }
+
+    /// The path inside the location's scheme (for the trash, the item's path relative to the
+    /// trash root, starting with `/`). For backends; UI code must not use this.
+    pub fn scheme_path(&self) -> &Path {
+        &self.path
     }
 
     /// The raw bytes of the whole location, for hashing, logging at `trace` and comparisons.
@@ -110,6 +127,18 @@ mod tests {
         assert_eq!(loc.file_name(), Some(raw));
         assert!(loc.as_bytes().ends_with(b"fo\xffo"));
         assert!(loc.display_name().contains('\u{FFFD}'));
+    }
+
+    #[test]
+    fn the_trash_is_not_a_local_path() {
+        let trash = Location::trash();
+        assert_eq!(trash.scheme(), Scheme::Trash);
+        assert_eq!(trash.local_path(), None);
+        assert_eq!(trash.parent(), None);
+        let item = trash.child(OsStr::new("old.txt"));
+        assert_eq!(item.parent(), Some(trash.clone()));
+        assert_eq!(item.scheme_path(), Path::new("/old.txt"));
+        assert_ne!(item, Location::local("/old.txt"));
     }
 
     #[test]

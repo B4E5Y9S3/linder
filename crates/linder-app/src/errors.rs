@@ -16,6 +16,10 @@ pub fn message_for_listing(error: &CoreError) -> String {
         CoreError::NotADirectory => tr("This item is not a folder."),
         CoreError::NoSpace => tr("The disk is full."),
         CoreError::Cancelled => tr("Loading was cancelled."),
+        CoreError::Busy => tr("This folder is in use right now."),
+        CoreError::Unsupported => {
+            tr("This location needs extra software that is not installed (the Trash needs gvfs).")
+        }
         CoreError::Other(_) => tr("This folder could not be read."),
     }
 }
@@ -32,6 +36,8 @@ mod tests {
             CoreError::NotADirectory,
             CoreError::NoSpace,
             CoreError::Cancelled,
+            CoreError::Busy,
+            CoreError::Unsupported,
             CoreError::Other("x".into()),
         ] {
             assert!(!message_for_listing(&error).is_empty());
