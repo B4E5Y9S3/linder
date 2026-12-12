@@ -7,7 +7,12 @@ mod columns_view;
 mod entry_object;
 mod errors;
 mod i18n;
+mod icons;
 mod logging;
+mod menu;
+mod pathbar;
+mod sidebar;
+mod style;
 mod window;
 
 use std::process::ExitCode;

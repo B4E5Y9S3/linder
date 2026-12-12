@@ -24,6 +24,15 @@ pub fn message_for_listing(error: &CoreError) -> String {
     }
 }
 
+/// A message about why a drive could not be ejected.
+pub fn message_for_eject(error: &CoreError) -> String {
+    match error {
+        CoreError::Busy => tr("It is still in use. Close the files on it and try again."),
+        CoreError::NotFound => tr("It is no longer connected."),
+        _ => tr("Something went wrong while ejecting it."),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -42,6 +51,12 @@ mod tests {
         ] {
             assert!(!message_for_listing(&error).is_empty());
         }
+    }
+
+    #[test]
+    fn eject_messages_never_show_backend_text() {
+        assert!(!message_for_eject(&CoreError::Other("secret".into())).contains("secret"));
+        assert!(!message_for_eject(&CoreError::Busy).is_empty());
     }
 
     #[test]

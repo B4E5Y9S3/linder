@@ -2,7 +2,7 @@
 //! One Miller column: a virtualized list of a directory's entries, with a drag handle on its
 //! right edge to resize it.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gtk4::prelude::*;
@@ -20,6 +20,10 @@ pub const MAX_WIDTH: i32 = 600;
 /// Width of the grab area between two columns.
 const HANDLE_WIDTH: i32 = 7;
 
+/// Called when the user right-clicks a row: the row's entry, the row widget and the click
+/// position inside it.
+type MenuCallback = Rc<dyn Fn(Entry, gtk4::Widget, f64, f64)>;
+
 /// A column showing one directory. Cloning gives another handle to the same widgets.
 #[derive(Clone)]
 pub struct Column {
@@ -29,6 +33,7 @@ pub struct Column {
     store: gio::ListStore,
     error: gtk4::Label,
     notice: gtk4::Label,
+    menu: Rc<RefCell<Option<MenuCallback>>>,
 }
 
 impl Column {
@@ -43,10 +48,35 @@ impl Column {
             .can_unselect(true)
             .build();
 
+        let menu: Rc<RefCell<Option<MenuCallback>>> = Rc::new(RefCell::new(None));
         let factory = gtk4::SignalListItemFactory::new();
-        factory.connect_setup(|_, item| {
-            if let Some(item) = item.downcast_ref::<gtk4::ListItem>() {
-                item.set_child(Some(&build_row()));
+        factory.connect_setup({
+            let menu = menu.clone();
+            move |_, item| {
+                let Some(item) = item.downcast_ref::<gtk4::ListItem>() else {
+                    return;
+                };
+                let row = build_row();
+                // Right-click asks the owner of the column to show a menu for this row's entry.
+                // The list item is held weakly: it owns the row, which owns this handler.
+                let weak_item = item.downgrade();
+                let click = gtk4::GestureClick::builder().button(3).build();
+                click.connect_pressed({
+                    let (menu, row) = (menu.clone(), row.clone());
+                    move |gesture, _, x, y| {
+                        let entry = weak_item
+                            .upgrade()
+                            .and_then(|item| item.item().and_downcast::<EntryObject>())
+                            .map(|object| object.entry());
+                        let callback = menu.borrow().clone();
+                        if let (Some(entry), Some(callback)) = (entry, callback) {
+                            gesture.set_state(gtk4::EventSequenceState::Claimed);
+                            callback(entry, row.clone().upcast(), x, y);
+                        }
+                    }
+                });
+                row.add_controller(click);
+                item.set_child(Some(&row));
             }
         });
         factory.connect_bind(|_, item| {
@@ -80,6 +110,7 @@ impl Column {
         content.append(&notice);
 
         let frame = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+        frame.add_css_class("linder-column");
         frame.append(&content);
         frame.append(&resize_handle(&content));
 
@@ -90,6 +121,7 @@ impl Column {
             store,
             error,
             notice,
+            menu,
         }
     }
 
@@ -176,6 +208,22 @@ impl Column {
         );
         // `FOCUS` only moves the list's cursor; make sure keyboard focus follows.
         self.list.grab_focus();
+    }
+
+    /// Scrolls a position into view and selects it, without moving keyboard focus.
+    pub fn reveal(&self, position: u32) {
+        self.list
+            .scroll_to(position, gtk4::ListScrollFlags::SELECT, None);
+    }
+
+    /// Clears the selection.
+    pub fn unselect(&self) {
+        self.selection.set_selected(gtk4::INVALID_LIST_POSITION);
+    }
+
+    /// Calls `f` when the user right-clicks a row.
+    pub fn connect_context_menu(&self, f: impl Fn(Entry, gtk4::Widget, f64, f64) + 'static) {
+        *self.menu.borrow_mut() = Some(Rc::new(f));
     }
 
     /// Moves keyboard focus into the list.
@@ -281,7 +329,7 @@ fn build_row() -> gtk4::Box {
         .hexpand(true)
         .ellipsize(pango::EllipsizeMode::End)
         .build();
-    let link_badge = gtk4::Image::from_icon_name("emblem-symbolic-link");
+    let link_badge = gtk4::Image::from_icon_name("external-link-symbolic");
     let chevron = gtk4::Image::from_icon_name("go-next-symbolic");
     let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
     row.append(&icon);

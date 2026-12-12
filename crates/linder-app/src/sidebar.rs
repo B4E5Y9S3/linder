@@ -1,0 +1,326 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The sidebar: Favorites (standard folders and pinned folders) and Locations (the computer,
+//! mounted drives and the trash).
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use gtk4::gio;
+use gtk4::prelude::*;
+use linder_core::Location;
+use linder_core::backend::Volume;
+use linder_core::paths::{Favorite, FavoriteKind};
+
+use crate::i18n::tr;
+use crate::menu;
+
+type OpenHandler = Rc<dyn Fn(Location)>;
+type EjectHandler = Rc<dyn Fn(String)>;
+
+#[derive(Default)]
+struct State {
+    favorites: Vec<Favorite>,
+    pins: Vec<Location>,
+    volumes: Vec<Volume>,
+    /// The location whose row is highlighted.
+    current: Option<Location>,
+}
+
+struct Inner {
+    root: gtk4::ScrolledWindow,
+    list: gtk4::ListBox,
+    state: RefCell<State>,
+    /// What each row of the list opens, by row index (headers open nothing).
+    targets: RefCell<Vec<Option<Location>>>,
+    on_open: RefCell<Option<OpenHandler>>,
+    on_eject: RefCell<Option<EjectHandler>>,
+    on_unpin: RefCell<Option<OpenHandler>>,
+}
+
+/// The sidebar widget. Cloning gives another handle to the same sidebar.
+#[derive(Clone)]
+pub struct Sidebar {
+    inner: Rc<Inner>,
+}
+
+impl Sidebar {
+    /// Creates an empty sidebar (it already offers the computer and the trash).
+    pub fn new() -> Self {
+        let list = gtk4::ListBox::builder()
+            .selection_mode(gtk4::SelectionMode::Single)
+            .build();
+        let root = gtk4::ScrolledWindow::builder()
+            .child(&list)
+            .hscrollbar_policy(gtk4::PolicyType::Never)
+            .vexpand(true)
+            .width_request(170)
+            .css_classes(["linder-sidebar"])
+            .build();
+        let inner = Rc::new(Inner {
+            root,
+            list,
+            state: RefCell::new(State::default()),
+            targets: RefCell::new(Vec::new()),
+            on_open: RefCell::new(None),
+            on_eject: RefCell::new(None),
+            on_unpin: RefCell::new(None),
+        });
+
+        // `row-activated` only fires for clicks and Enter, never for selections we make
+        // ourselves, so highlighting the current place cannot navigate.
+        let weak = Rc::downgrade(&inner);
+        inner.list.connect_row_activated(move |_, row| {
+            let Some(inner) = weak.upgrade() else { return };
+            let target = inner
+                .targets
+                .borrow()
+                .get(row.index() as usize)
+                .cloned()
+                .flatten();
+            let handler = inner.on_open.borrow().clone();
+            if let (Some(target), Some(handler)) = (target, handler) {
+                handler(target);
+            }
+        });
+
+        let sidebar = Self { inner };
+        sidebar.rebuild();
+        sidebar
+    }
+
+    /// The widget to put into a window.
+    pub fn widget(&self) -> &gtk4::ScrolledWindow {
+        &self.inner.root
+    }
+
+    /// Sets the standard folders that exist.
+    pub fn set_favorites(&self, favorites: Vec<Favorite>) {
+        self.inner.state.borrow_mut().favorites = favorites;
+        self.rebuild();
+    }
+
+    /// Sets the pinned folders.
+    pub fn set_pins(&self, pins: Vec<Location>) {
+        self.inner.state.borrow_mut().pins = pins;
+        self.rebuild();
+    }
+
+    /// Sets the mounted drives.
+    pub fn set_volumes(&self, volumes: Vec<Volume>) {
+        self.inner.state.borrow_mut().volumes = volumes;
+        self.rebuild();
+    }
+
+    /// Highlights the row that opens `location`, if there is one.
+    pub fn set_current(&self, location: Option<Location>) {
+        self.inner.state.borrow_mut().current = location;
+        self.select_current();
+    }
+
+    /// Calls `f` when the user opens a row.
+    pub fn connect_open(&self, f: impl Fn(Location) + 'static) {
+        *self.inner.on_open.borrow_mut() = Some(Rc::new(f));
+    }
+
+    /// Calls `f` with a volume's id when the user presses its eject button.
+    pub fn connect_eject(&self, f: impl Fn(String) + 'static) {
+        *self.inner.on_eject.borrow_mut() = Some(Rc::new(f));
+    }
+
+    /// Calls `f` when the user removes a pinned folder from the sidebar.
+    pub fn connect_unpin(&self, f: impl Fn(Location) + 'static) {
+        *self.inner.on_unpin.borrow_mut() = Some(Rc::new(f));
+    }
+
+    fn rebuild(&self) {
+        let inner = &self.inner;
+        inner.list.remove_all();
+        let mut targets: Vec<Option<Location>> = Vec::new();
+        let state = inner.state.borrow();
+
+        let add_header = |title: String, targets: &mut Vec<Option<Location>>| {
+            let label = gtk4::Label::builder().label(title).xalign(0.0).build();
+            let row = gtk4::ListBoxRow::builder()
+                .child(&label)
+                .activatable(false)
+                .selectable(false)
+                .css_classes(["section-title"])
+                .build();
+            inner.list.append(&row);
+            targets.push(None);
+        };
+
+        add_header(tr("Favorites"), &mut targets);
+        for favorite in &state.favorites {
+            self.add_row(
+                &mut targets,
+                favorite_icon(favorite.kind),
+                &favorite.location.display_name(),
+                favorite.location.clone(),
+                None,
+            );
+        }
+        for pin in &state.pins {
+            let row = self.add_row(
+                &mut targets,
+                "folder-symbolic",
+                &pin.display_name(),
+                pin.clone(),
+                None,
+            );
+            self.attach_unpin_menu(&row, pin.clone());
+        }
+
+        add_header(tr("Locations"), &mut targets);
+        self.add_row(
+            &mut targets,
+            "drive-harddisk-symbolic",
+            &tr("Computer"),
+            Location::local("/"),
+            None,
+        );
+        for volume in &state.volumes {
+            let eject = volume.can_eject.then(|| self.eject_button(&volume.id));
+            self.add_row_with_themed_icon(&mut targets, volume, eject);
+        }
+        self.add_row(
+            &mut targets,
+            "user-trash-symbolic",
+            &tr("Trash"),
+            Location::trash(),
+            None,
+        );
+        drop(state);
+
+        *inner.targets.borrow_mut() = targets;
+        self.select_current();
+    }
+
+    fn add_row(
+        &self,
+        targets: &mut Vec<Option<Location>>,
+        icon_name: &str,
+        label: &str,
+        location: Location,
+        trailing: Option<gtk4::Widget>,
+    ) -> gtk4::ListBoxRow {
+        let icon = gtk4::Image::from_icon_name(icon_name);
+        self.finish_row(targets, icon, label, location, trailing)
+    }
+
+    fn add_row_with_themed_icon(
+        &self,
+        targets: &mut Vec<Option<Location>>,
+        volume: &Volume,
+        trailing: Option<gtk4::Widget>,
+    ) -> gtk4::ListBoxRow {
+        // Try the drive's own icon first (monochrome, like the rest of the sidebar), then
+        // generic ones the theme has.
+        let own = format!("{}-symbolic", volume.icon_name);
+        let icon = gtk4::Image::from_gicon(&gio::ThemedIcon::from_names(&[
+            own.as_str(),
+            "drive-removable-media-symbolic",
+            "drive-harddisk-symbolic",
+        ]));
+        self.finish_row(
+            targets,
+            icon,
+            &volume.name,
+            volume.location.clone(),
+            trailing,
+        )
+    }
+
+    fn finish_row(
+        &self,
+        targets: &mut Vec<Option<Location>>,
+        icon: gtk4::Image,
+        label: &str,
+        location: Location,
+        trailing: Option<gtk4::Widget>,
+    ) -> gtk4::ListBoxRow {
+        let content = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        content.append(&icon);
+        content.append(
+            &gtk4::Label::builder()
+                .label(label)
+                .xalign(0.0)
+                .hexpand(true)
+                .ellipsize(gtk4::pango::EllipsizeMode::End)
+                .build(),
+        );
+        if let Some(trailing) = trailing {
+            content.append(&trailing);
+        }
+        let row = gtk4::ListBoxRow::builder().child(&content).build();
+        self.inner.list.append(&row);
+        targets.push(Some(location));
+        row
+    }
+
+    fn eject_button(&self, id: &str) -> gtk4::Widget {
+        let button = gtk4::Button::from_icon_name("media-eject-symbolic");
+        button.add_css_class("flat");
+        button.add_css_class("eject");
+        button.set_valign(gtk4::Align::Center);
+        button.set_tooltip_text(Some(&tr("Eject")));
+        let weak = Rc::downgrade(&self.inner);
+        let id = id.to_owned();
+        button.connect_clicked(move |_| {
+            let Some(inner) = weak.upgrade() else { return };
+            let handler = inner.on_eject.borrow().clone();
+            if let Some(handler) = handler {
+                handler(id.clone());
+            }
+        });
+        button.upcast()
+    }
+
+    fn attach_unpin_menu(&self, row: &gtk4::ListBoxRow, pin: Location) {
+        let click = gtk4::GestureClick::builder().button(3).build();
+        let weak = Rc::downgrade(&self.inner);
+        let row_widget: gtk4::Widget = row.clone().upcast();
+        click.connect_pressed(move |gesture, _, x, y| {
+            gesture.set_state(gtk4::EventSequenceState::Claimed);
+            let (weak, pin) = (weak.clone(), pin.clone());
+            menu::show_single_item(&row_widget, x, y, &tr("Remove from Sidebar"), move || {
+                let Some(inner) = weak.upgrade() else { return };
+                let handler = inner.on_unpin.borrow().clone();
+                if let Some(handler) = handler {
+                    handler(pin.clone());
+                }
+            });
+        });
+        row.add_controller(click);
+    }
+
+    fn select_current(&self) {
+        let inner = &self.inner;
+        let current = inner.state.borrow().current.clone();
+        let index = current.and_then(|current| {
+            inner
+                .targets
+                .borrow()
+                .iter()
+                .position(|target| target.as_ref() == Some(&current))
+        });
+        match index.and_then(|i| inner.list.row_at_index(i as i32)) {
+            Some(row) => inner.list.select_row(Some(&row)),
+            None => inner.list.unselect_all(),
+        }
+    }
+}
+
+/// The monochrome theme icon for a standard folder (the sidebar tints these, like Finder).
+fn favorite_icon(kind: FavoriteKind) -> &'static str {
+    match kind {
+        FavoriteKind::Home => "user-home-symbolic",
+        FavoriteKind::Desktop => "user-desktop-symbolic",
+        FavoriteKind::Documents => "folder-documents-symbolic",
+        FavoriteKind::Downloads => "folder-download-symbolic",
+        // The bundled theme calls the pictures folder "folder-images".
+        FavoriteKind::Pictures => "folder-images-symbolic",
+        FavoriteKind::Music => "folder-music-symbolic",
+        FavoriteKind::Videos => "folder-videos-symbolic",
+    }
+}

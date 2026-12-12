@@ -8,7 +8,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use futures::StreamExt;
 use futures::future::{AbortHandle, abortable};
@@ -16,13 +16,20 @@ use gtk4::prelude::*;
 use gtk4::{gdk, glib};
 use linder_core::backend::{Backend, WatchEvent};
 use linder_core::{
-    CoreError, Entry, Listing, ListingChange, ListingConfig, Location, NavChange, Navigation,
-    TypeAhead,
+    CoreError, Entry, History, Listing, ListingChange, ListingConfig, Location, NavChange,
+    Navigation, Place, TypeAhead,
 };
 
 use crate::column::Column;
 use crate::errors::message_for_listing;
 use crate::i18n::tr;
+
+/// How long the place must stay put before it becomes a history entry, so that holding Down
+/// over a list of folders does not fill the history with every folder passed.
+const HISTORY_SETTLE: Duration = Duration::from_millis(500);
+
+/// Called with a right-clicked entry, its row widget and the click position inside the row.
+type MenuHandler = Rc<dyn Fn(Entry, gtk4::Widget, f64, f64)>;
 
 /// Width of the preview placeholder shown after a selected file.
 const PLACEHOLDER_WIDTH: i32 = 280;
@@ -31,6 +38,8 @@ struct Slot {
     column: Column,
     listing: Listing,
     task: AbortHandle,
+    /// A folder to select as soon as it is listed (used when rebuilding a remembered place).
+    pending_select: Rc<RefCell<Option<Location>>>,
     /// Set when Right-arrow entered a column that was still empty: select its first item as
     /// soon as one arrives.
     select_first: Rc<Cell<bool>>,
@@ -59,6 +68,15 @@ struct Inner {
     /// Column (or, when equal to the column count, the placeholder) to scroll into view as
     /// soon as it has been given a size.
     pending_visible: Cell<Option<usize>>,
+    history: RefCell<History>,
+    /// The place most recently announced to listeners.
+    last_place: RefCell<Option<Place>>,
+    /// True while a remembered place is being shown again (back/forward), which must not
+    /// create a history entry.
+    replaying: Cell<bool>,
+    record_timer: RefCell<Option<glib::SourceId>>,
+    listeners: RefCell<Vec<Rc<dyn Fn()>>>,
+    menu: RefCell<Option<MenuHandler>>,
 }
 
 /// The widget showing the columns. Cloning gives another handle to the same view.
@@ -67,7 +85,23 @@ pub struct ColumnsView {
     inner: Rc<Inner>,
 }
 
+/// A weak handle to a [`ColumnsView`], for closures stored inside the view itself.
+#[derive(Clone)]
+pub struct WeakColumnsView(Weak<Inner>);
+
+impl WeakColumnsView {
+    /// The view, if it is still alive.
+    pub fn upgrade(&self) -> Option<ColumnsView> {
+        self.0.upgrade().map(|inner| ColumnsView { inner })
+    }
+}
+
 impl ColumnsView {
+    /// A weak handle to this view.
+    pub fn downgrade(&self) -> WeakColumnsView {
+        WeakColumnsView(Rc::downgrade(&self.inner))
+    }
+
     /// Creates a view whose first column shows `root`.
     pub fn new(backend: Rc<dyn Backend>, root: Location) -> Self {
         let container = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
@@ -108,6 +142,12 @@ impl ColumnsView {
             active: Cell::new(0),
             suppress: Cell::new(false),
             pending_visible: Cell::new(None),
+            history: RefCell::new(History::new()),
+            last_place: RefCell::new(None),
+            replaying: Cell::new(false),
+            record_timer: RefCell::new(None),
+            listeners: RefCell::new(Vec::new()),
+            menu: RefCell::new(None),
         });
 
         // Capture phase: arrow keys must reach us before the list widgets use them to move
@@ -122,8 +162,60 @@ impl ColumnsView {
         inner.scrolled.add_controller(keys);
 
         inner.add_column(root.clone());
-        inner.load_root_identity(root);
+        inner.load_identities(vec![root]);
+        inner
+            .history
+            .borrow_mut()
+            .record(Place::new(inner.nav.borrow().place().root));
+        *inner.last_place.borrow_mut() = Some(inner.nav.borrow().place());
         Self { inner }
+    }
+
+    /// Where the user currently is.
+    pub fn place(&self) -> Place {
+        self.inner.nav.borrow().place()
+    }
+
+    /// Whether an earlier place is remembered.
+    pub fn can_go_back(&self) -> bool {
+        self.inner.flush_pending_record();
+        self.inner.history.borrow().can_go_back()
+    }
+
+    /// Whether a later place is remembered.
+    pub fn can_go_forward(&self) -> bool {
+        self.inner.history.borrow().can_go_forward()
+    }
+
+    /// Shows the previous place.
+    pub fn go_back(&self) {
+        self.inner.go_back();
+    }
+
+    /// Shows the next place.
+    pub fn go_forward(&self) {
+        self.inner.go_forward();
+    }
+
+    /// Replaces all columns with `place` (a sidebar click, for example).
+    pub fn go_to(&self, place: Place) {
+        self.inner.go_to_place(place, false);
+    }
+
+    /// A path-bar click on `dir`: if a column already shows it, drop the columns after it;
+    /// otherwise show it from above the first column.
+    pub fn open_path_segment(&self, dir: Location) {
+        self.inner.open_path_segment(dir);
+    }
+
+    /// Calls `f` whenever the place changes (and again when history changes).
+    pub fn connect_place_changed(&self, f: impl Fn() + 'static) {
+        self.inner.listeners.borrow_mut().push(Rc::new(f));
+    }
+
+    /// Calls `f` when the user right-clicks an entry in any column.
+    pub fn connect_entry_context_menu(&self, f: impl Fn(Entry, gtk4::Widget, f64, f64) + 'static) {
+        *self.inner.menu.borrow_mut() = Some(Rc::new(f));
     }
 
     /// The widget to put into a window.
@@ -141,6 +233,10 @@ impl ColumnsView {
 
 impl Inner {
     fn add_column(self: &Rc<Self>, dir: Location) {
+        self.add_column_with(dir, None);
+    }
+
+    fn add_column_with(self: &Rc<Self>, dir: Location, pending: Option<Location>) {
         self.hide_placeholder();
         let index = self.slots.borrow().len();
         let column = Column::new();
@@ -149,6 +245,7 @@ impl Inner {
             ..ListingConfig::default()
         });
         let select_first = Rc::new(Cell::new(false));
+        let pending_select = Rc::new(RefCell::new(pending));
 
         let weak = Rc::downgrade(self);
         column.connect_selection_changed({
@@ -167,17 +264,28 @@ impl Inner {
                 }
             }
         });
+        column.connect_context_menu({
+            let weak = weak.clone();
+            move |entry, widget, x, y| {
+                let Some(inner) = weak.upgrade() else { return };
+                let handler = inner.menu.borrow().clone();
+                if let Some(handler) = handler {
+                    handler(entry, widget, x, y);
+                }
+            }
+        });
         self.container.append(column.widget());
 
-        let (task, abort) = abortable(run_column(
-            self.backend.clone(),
+        let (task, abort) = abortable(run_column(ColumnJob {
+            backend: self.backend.clone(),
             dir,
-            listing.clone(),
-            column.clone(),
-            select_first.clone(),
-            weak,
+            listing: listing.clone(),
+            column: column.clone(),
+            select_first: select_first.clone(),
+            pending_select: pending_select.clone(),
+            view: weak,
             index,
-        ));
+        }));
         glib::spawn_future_local(async move {
             let _ = task.await;
         });
@@ -185,20 +293,27 @@ impl Inner {
             column,
             listing,
             task: abort,
+            pending_select,
             select_first,
         });
         self.request_scroll(index);
     }
 
-    /// Fills in the root column's identity so links back to it can be recognised.
-    fn load_root_identity(self: &Rc<Self>, root: Location) {
+    /// Looks up the identity of each directory shown by the columns, so that links back to any
+    /// of them can be recognised. Column `i` gets the identity of `dirs[i]`.
+    fn load_identities(self: &Rc<Self>, dirs: Vec<Location>) {
         let weak = Rc::downgrade(self);
         let backend = self.backend.clone();
         glib::spawn_future_local(async move {
-            if let Ok(entry) = backend.stat(&root).await
-                && let Some(inner) = weak.upgrade()
-            {
-                inner.nav.borrow_mut().set_identity(0, entry.identity);
+            for (index, dir) in dirs.into_iter().enumerate() {
+                if let Ok(entry) = backend.stat(&dir).await {
+                    let Some(inner) = weak.upgrade() else { return };
+                    let mut nav = inner.nav.borrow_mut();
+                    // Only if the column is still showing that directory.
+                    if nav.column(index).map(|c| c.dir()) == Some(&dir) {
+                        nav.set_identity(index, entry.identity);
+                    }
+                }
             }
         });
     }
@@ -229,6 +344,7 @@ impl Inner {
             }
         }
         self.update_placeholder(index, entry.as_ref());
+        self.notify_place_changed();
     }
 
     fn truncate_columns(&self, keep: usize) {
@@ -244,13 +360,14 @@ impl Inner {
 
     /// Mirrors listing changes into a column, keeping the user's selection stable.
     fn apply_listing_changes(self: &Rc<Self>, index: usize, changes: Vec<ListingChange>) {
-        let (column, listing, select_first) = {
+        let (column, listing, select_first, pending) = {
             let slots = self.slots.borrow();
             let Some(slot) = slots.get(index) else { return };
             (
                 slot.column.clone(),
                 slot.listing.clone(),
                 slot.select_first.clone(),
+                slot.pending_select.clone(),
             )
         };
 
@@ -265,8 +382,24 @@ impl Inner {
         {
             column.select_silently(position);
         }
+        // Rebuilding a remembered place: select the folder that leads to the next column. Until
+        // that folder has been listed there is no selection yet, and telling navigation about
+        // an empty selection would close the columns that are being rebuilt after this one.
+        let wanted = pending.borrow().clone();
+        let mut waiting = false;
+        if let Some(location) = wanted {
+            match column.position_of(&location) {
+                Some(position) => {
+                    pending.borrow_mut().take();
+                    column.reveal(position);
+                }
+                None => waiting = true,
+            }
+        }
         self.suppress.set(false);
-        self.on_selection_changed(index);
+        if !waiting {
+            self.on_selection_changed(index);
+        }
 
         if select_first.get() && !listing.is_empty() && column.selected_position().is_none() {
             select_first.set(false);
@@ -279,6 +412,19 @@ impl Inner {
     /// Handles Finder-style keys. Up/Down and the rest are left to the focused list.
     fn on_key(self: &Rc<Self>, key: gdk::Key, state: gdk::ModifierType) -> glib::Propagation {
         let ctrl = state.contains(gdk::ModifierType::CONTROL_MASK);
+        if state.contains(gdk::ModifierType::ALT_MASK) {
+            match key {
+                gdk::Key::Left | gdk::Key::KP_Left => {
+                    self.go_back();
+                    return glib::Propagation::Stop;
+                }
+                gdk::Key::Right | gdk::Key::KP_Right => {
+                    self.go_forward();
+                    return glib::Propagation::Stop;
+                }
+                _ => {}
+            }
+        }
         if state.intersects(
             gdk::ModifierType::ALT_MASK
                 | gdk::ModifierType::SUPER_MASK
@@ -404,6 +550,119 @@ impl Inner {
         }
     }
 
+    // ---- places and history -------------------------------------------------------------------
+
+    /// Tells listeners that the place changed, and schedules a history entry once it settles.
+    fn notify_place_changed(self: &Rc<Self>) {
+        let place = self.nav.borrow().place();
+        if self.last_place.borrow().as_ref() == Some(&place) {
+            return;
+        }
+        *self.last_place.borrow_mut() = Some(place);
+        if !self.replaying.get() {
+            self.schedule_record();
+        }
+        self.call_listeners();
+    }
+
+    fn call_listeners(&self) {
+        let listeners: Vec<Rc<dyn Fn()>> = self.listeners.borrow().clone();
+        for listener in listeners {
+            listener();
+        }
+    }
+
+    fn schedule_record(self: &Rc<Self>) {
+        if let Some(timer) = self.record_timer.borrow_mut().take() {
+            timer.remove();
+        }
+        let weak = Rc::downgrade(self);
+        let timer = glib::timeout_add_local_once(HISTORY_SETTLE, move || {
+            if let Some(inner) = weak.upgrade() {
+                // The source has fired and is gone; forget it before anything can remove it.
+                inner.record_timer.borrow_mut().take();
+                inner.record_now();
+            }
+        });
+        *self.record_timer.borrow_mut() = Some(timer);
+    }
+
+    fn record_now(&self) {
+        let place = self.nav.borrow().place();
+        self.history.borrow_mut().record(place);
+        self.call_listeners();
+    }
+
+    /// Records the current place right away if a record is waiting for the place to settle.
+    fn flush_pending_record(&self) {
+        if let Some(timer) = self.record_timer.borrow_mut().take() {
+            timer.remove();
+            let place = self.nav.borrow().place();
+            self.history.borrow_mut().record(place);
+        }
+    }
+
+    fn go_back(self: &Rc<Self>) {
+        self.flush_pending_record();
+        let place = self.history.borrow_mut().back().cloned();
+        if let Some(place) = place {
+            self.go_to_place(place, true);
+        }
+    }
+
+    fn go_forward(self: &Rc<Self>) {
+        self.flush_pending_record();
+        let place = self.history.borrow_mut().forward().cloned();
+        if let Some(place) = place {
+            self.go_to_place(place, true);
+        }
+    }
+
+    /// Replaces every column with the folders of `place`. `replay` is true when the place comes
+    /// from the history, so it is not recorded again.
+    fn go_to_place(self: &Rc<Self>, place: Place, replay: bool) {
+        self.replaying.set(replay);
+        self.truncate_columns(0);
+        self.hide_placeholder();
+        *self.nav.borrow_mut() = Navigation::from_place(&place);
+        let dirs: Vec<Location> = place.dirs().cloned().collect();
+        for (index, dir) in dirs.iter().enumerate() {
+            // Each column selects the folder that opens the next one.
+            self.add_column_with(dir.clone(), place.path.get(index).cloned());
+        }
+        self.load_identities(dirs);
+        self.notify_place_changed();
+        self.replaying.set(false);
+
+        let last = self.slots.borrow().len().saturating_sub(1);
+        if let Some(slot) = self.slots.borrow().get(last) {
+            slot.column.focus();
+        }
+        self.active.set(last);
+        self.request_scroll(last);
+    }
+
+    fn open_path_segment(self: &Rc<Self>, dir: Location) {
+        let column = self.nav.borrow().column_of(&dir);
+        match column {
+            Some(index) => {
+                // Show `dir` as the deepest column: forget what is selected inside it.
+                let column_widget = self.slots.borrow().get(index).map(|s| s.column.clone());
+                if let Some(column_widget) = column_widget {
+                    column_widget.unselect();
+                    column_widget.focus();
+                }
+                self.active.set(index);
+                self.request_scroll(index);
+            }
+            None => {
+                let place = self.nav.borrow().place();
+                let target = place.reroot(&dir).unwrap_or_else(|| Place::new(dir));
+                self.go_to_place(target, false);
+            }
+        }
+    }
+
     fn hide_placeholder(&self) {
         if self.placeholder.parent().is_some() {
             self.container.remove(&self.placeholder);
@@ -525,16 +784,30 @@ impl LoadPacer {
     }
 }
 
-/// Loads one directory into its column and then keeps it in sync with the filesystem.
-async fn run_column(
+/// Everything the task that loads one column needs.
+struct ColumnJob {
     backend: Rc<dyn Backend>,
     dir: Location,
     listing: Listing,
     column: Column,
     select_first: Rc<Cell<bool>>,
+    pending_select: Rc<RefCell<Option<Location>>>,
     view: Weak<Inner>,
     index: usize,
-) {
+}
+
+/// Loads one directory into its column and then keeps it in sync with the filesystem.
+async fn run_column(job: ColumnJob) {
+    let ColumnJob {
+        backend,
+        dir,
+        listing,
+        column,
+        select_first,
+        pending_select,
+        view,
+        index,
+    } = job;
     let apply = |changes: Vec<ListingChange>| {
         if let Some(inner) = view.upgrade() {
             inner.apply_listing_changes(index, changes);
@@ -557,6 +830,8 @@ async fn run_column(
         apply(vec![ListingChange::Reset]);
     }
     select_first.set(false);
+    // A folder that was not found by now will not appear (it was deleted or is hidden).
+    pending_select.borrow_mut().take();
     if let Err(error) = loaded {
         column.show_error(&message_for_listing(&error));
         return;
