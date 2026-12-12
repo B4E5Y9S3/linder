@@ -6,8 +6,8 @@ mutation starts only after the read-only half is solid.
 | Version | Theme | Status | Doc |
 |---|---|---|---|
 | 0.0.1 | Repo bootstrap, window, core lists `$HOME` into one column | done (verified by owner) | [steps/0.0.1-bootstrap-and-first-column.md](steps/0.0.1-bootstrap-and-first-column.md) |
-| 0.0.2 | Multi-column Miller navigation with the keyboard | built, awaiting owner verification | [steps/0.0.2-miller-columns.md](steps/0.0.2-miller-columns.md) |
-| 0.0.3 | Sidebar, path bar, history, WhiteSur icons, Finder toolbar | planned | [steps/0.0.3-sidebar-pathbar-icons.md](steps/0.0.3-sidebar-pathbar-icons.md) |
+| 0.0.2 | Multi-column Miller navigation with the keyboard | done (verified by owner) | [steps/0.0.2-miller-columns.md](steps/0.0.2-miller-columns.md) |
+| 0.0.3 | Sidebar, path bar, history, WhiteSur icons, Finder toolbar | built, awaiting owner verification | [steps/0.0.3-sidebar-pathbar-icons.md](steps/0.0.3-sidebar-pathbar-icons.md) |
 | 0.0.4 | Preview column: metadata + image preview | planned | [steps/0.0.4-preview-column.md](steps/0.0.4-preview-column.md) |
 | 0.0.5 | Rename, new folder, open, Open With, trash | planned | [steps/0.0.5-basic-file-ops.md](steps/0.0.5-basic-file-ops.md) |
 | 0.0.6 | Copy / move / paste with progress and conflicts | planned | [steps/0.0.6-copy-move-paste.md](steps/0.0.6-copy-move-paste.md) |

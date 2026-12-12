@@ -128,3 +128,31 @@ entries). The pacing lives in the app (`LoadPacer`); `Listing` still emits order
 As in Finder, the selected folder keeps its child column, so Left just focuses the parent column. Columns are
 discarded only when the selection changes. Right/Enter on a folder focuses (and selects the first item of) its
 child column; on a file they do nothing.
+
+## D-026 · Icons: the owner's curated WhiteSur subset · Accepted · 2026-12-12
+Supersedes the "pruned copy built by a script" part of the 0.0.3 icon decision. The owner supplied a curated
+subset (`WhiteSur-filemanager-icons`); it is vendored as `assets/icons/WhiteSur-filemanager-icons` with upstream
+`COPYING`, `AUTHORS` and `NOTICE-whitesur.md`, and registered under that own name. Its small fixed-size places,
+mimes and devices variants (outline style) were removed so the colored scalable icons are used. The sidebar uses the
+symbolic (monochrome, accent-tinted) icons; columns, title and path bar use the colored ones.
+
+## D-027 · Places, history and navigation from sidebar and path bar · Accepted · 2026-12-12
+A `Place` is the first column's folder plus the chain of folders opened after it. A sidebar click replaces all columns
+(`Place::new(folder)`). A path-bar click on an existing column drops the columns after it; on a folder above the first
+column it re-roots (`Place::reroot`) keeping the chain. History stores places and rebuilds all columns when stepping;
+an entry is recorded once the place has been stable for 500 ms. Alt+Left / Alt+Right step back and forward.
+
+## D-028 · Trash is `trash:///` through GIO and needs gvfs · Accepted · 2026-12-12
+`Location::trash()` (scheme `Trash`) maps to GIO's `trash:///`, which supports every volume's trash and later
+restore/empty. It needs the gvfs daemon; without it listing fails with `CoreError::Unsupported` and the app says so.
+Reading the XDG trash folder ourselves was rejected: it would miss other volumes' trash and duplicate GIO.
+
+## D-029 · Settings file and pins · Accepted · 2026-12-12
+`$XDG_CONFIG_HOME/<app-id>/settings.toml`, written atomically. A malformed file is moved to `settings.toml.bad` and
+defaults are used. Pins are absolute UTF-8 paths under `[sidebar] pins`. Unknown keys are not preserved on save.
+Extended by 0.0.7.
+
+## D-030 · Volumes: mounted only, via the volume monitor · Accepted · 2026-12-12
+The sidebar lists user-visible, non-shadowed mounts that have a local folder (from GIO's volume monitor), with an
+eject button that unmounts and ejects when possible. Unmounted drives and click-to-mount are later. Names of drives
+and their icon names come from the monitor; the app tries `<icon>-symbolic` first and falls back to generic drive icons.
