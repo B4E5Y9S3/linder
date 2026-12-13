@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use gtk4::{IconTheme, Settings, gdk};
+use gtk4::{IconTheme, Settings, gdk, gio};
 
 /// Name of the bundled theme (also the name of its folder).
 pub const THEME_NAME: &str = "WhiteSur-filemanager-icons";
@@ -30,6 +30,12 @@ fn pick_root(candidates: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
     candidates
         .into_iter()
         .find(|dir| dir.join(THEME_NAME).join("index.theme").is_file())
+}
+
+/// A themed icon that tries each name in turn and uses the first the theme has.
+pub fn themed(names: &[String]) -> gio::ThemedIcon {
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    gio::ThemedIcon::from_names(&names)
 }
 
 /// Makes GTK use the bundled theme for every icon in the app. If the theme cannot be found the

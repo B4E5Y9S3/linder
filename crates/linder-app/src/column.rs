@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use gtk4::prelude::*;
 use gtk4::{gio, pango};
-use linder_core::{Entry, EntryKind, Listing, ListingChange, Location};
+use linder_core::{Entry, EntryKind, Listing, ListingChange, Location, mime};
 
 use crate::entry_object::EntryObject;
 
@@ -353,7 +353,7 @@ fn bind_row(row: &gtk4::Box, entry: &Entry) {
         return;
     };
 
-    icon.set_icon_name(Some(icon_name(entry)));
+    icon.set_from_gicon(&crate::icons::themed(&icon_names(entry)));
     label.set_text(&entry.display_name);
     chevron.set_visible(entry.is_dir_like());
 
@@ -376,13 +376,16 @@ fn bind_row(row: &gtk4::Box, entry: &Entry) {
     }
 }
 
-/// A themed icon name for an entry. Replaced by the bundled WhiteSur mapping in 0.0.3.
-fn icon_name(entry: &Entry) -> &'static str {
+/// Themed icon names for an entry, most specific first: a folder, a warning for a broken link,
+/// or the icon of the file's content type (the bundled theme has one for the common types and
+/// falls back to a generic document).
+fn icon_names(entry: &Entry) -> Vec<String> {
     match &entry.kind {
-        EntryKind::Dir => "folder",
-        EntryKind::Symlink(link) if link.broken => "dialog-warning",
-        EntryKind::Symlink(link) if link.points_to_dir => "folder",
-        EntryKind::File | EntryKind::Symlink(_) | EntryKind::Special => "text-x-generic",
+        EntryKind::Dir => vec!["folder".to_owned()],
+        EntryKind::Symlink(link) if link.broken => vec!["dialog-warning".to_owned()],
+        EntryKind::Symlink(link) if link.points_to_dir => vec!["folder".to_owned()],
+        EntryKind::File | EntryKind::Symlink(_) => mime::icon_names(entry.content_type.as_deref()),
+        EntryKind::Special => vec!["text-x-generic".to_owned()],
     }
 }
 
@@ -404,11 +407,20 @@ mod tests {
 
     #[test]
     fn icons_follow_the_kind_of_entry() {
-        assert_eq!(icon_name(&entry(EntryKind::Dir)), "folder");
-        assert_eq!(icon_name(&entry(link(false, true))), "folder");
-        assert_eq!(icon_name(&entry(link(true, false))), "dialog-warning");
-        assert_eq!(icon_name(&entry(link(false, false))), "text-x-generic");
-        assert_eq!(icon_name(&entry(EntryKind::File)), "text-x-generic");
-        assert_eq!(icon_name(&entry(EntryKind::Special)), "text-x-generic");
+        assert_eq!(icon_names(&entry(EntryKind::Dir)), ["folder"]);
+        assert_eq!(icon_names(&entry(link(false, true))), ["folder"]);
+        assert_eq!(icon_names(&entry(link(true, false))), ["dialog-warning"]);
+        assert_eq!(icon_names(&entry(EntryKind::Special)), ["text-x-generic"]);
+        assert_eq!(icon_names(&entry(EntryKind::File)), ["text-x-generic"]);
+    }
+
+    #[test]
+    fn files_get_the_icon_of_their_content_type() {
+        let mut png = entry(EntryKind::File);
+        png.content_type = Some("image/png".into());
+        assert_eq!(icon_names(&png)[0], "image-png");
+        let mut linked = entry(link(false, false));
+        linked.content_type = Some("application/pdf".into());
+        assert_eq!(icon_names(&linked)[0], "application-pdf");
     }
 }

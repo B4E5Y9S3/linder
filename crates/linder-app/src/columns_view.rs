@@ -23,6 +23,7 @@ use linder_core::{
 use crate::column::Column;
 use crate::errors::message_for_listing;
 use crate::i18n::tr;
+use crate::preview_pane::PreviewPane;
 
 /// How long the place must stay put before it becomes a history entry, so that holding Down
 /// over a list of folders does not fill the history with every folder passed.
@@ -30,9 +31,6 @@ const HISTORY_SETTLE: Duration = Duration::from_millis(500);
 
 /// Called with a right-clicked entry, its row widget and the click position inside the row.
 type MenuHandler = Rc<dyn Fn(Entry, gtk4::Widget, f64, f64)>;
-
-/// Width of the preview placeholder shown after a selected file.
-const PLACEHOLDER_WIDTH: i32 = 280;
 
 struct Slot {
     column: Column,
@@ -57,15 +55,14 @@ struct Inner {
     slots: RefCell<Vec<Slot>>,
     container: gtk4::Box,
     scrolled: gtk4::ScrolledWindow,
-    placeholder: gtk4::Box,
-    placeholder_name: gtk4::Label,
+    preview: PreviewPane,
     show_hidden: Cell<bool>,
     typeahead: RefCell<TypeAhead>,
     /// Index of the column that has (or last had) keyboard focus.
     active: Cell<usize>,
     /// While true, selection changes caused by list updates are ignored.
     suppress: Cell<bool>,
-    /// Column (or, when equal to the column count, the placeholder) to scroll into view as
+    /// Column (or, when equal to the column count, the preview pane) to scroll into view as
     /// soon as it has been given a size.
     pending_visible: Cell<Option<usize>>,
     history: RefCell<History>,
@@ -113,30 +110,13 @@ impl ColumnsView {
             .vscrollbar_policy(gtk4::PolicyType::Never)
             .build();
 
-        let placeholder_name = gtk4::Label::builder()
-            .wrap(true)
-            .css_classes(["title-3"])
-            .build();
-        let placeholder_note = gtk4::Label::builder()
-            .label(tr("No preview yet."))
-            .css_classes(["dim-label"])
-            .build();
-        let placeholder = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
-        placeholder.set_width_request(PLACEHOLDER_WIDTH);
-        placeholder.set_valign(gtk4::Align::Center);
-        placeholder.set_margin_start(16);
-        placeholder.set_margin_end(16);
-        placeholder.append(&placeholder_name);
-        placeholder.append(&placeholder_note);
-
         let inner = Rc::new(Inner {
             backend,
             nav: RefCell::new(Navigation::new(root.clone(), None)),
             slots: RefCell::new(Vec::new()),
             container,
             scrolled,
-            placeholder,
-            placeholder_name,
+            preview: PreviewPane::new(),
             show_hidden: Cell::new(false),
             typeahead: RefCell::new(TypeAhead::new()),
             active: Cell::new(0),
@@ -237,7 +217,7 @@ impl Inner {
     }
 
     fn add_column_with(self: &Rc<Self>, dir: Location, pending: Option<Location>) {
-        self.hide_placeholder();
+        self.hide_preview();
         let index = self.slots.borrow().len();
         let column = Column::new();
         let listing = Listing::new(ListingConfig {
@@ -343,7 +323,7 @@ impl Inner {
                 _ => tracing::warn!("ignoring a navigation change this version does not know"),
             }
         }
-        self.update_placeholder(index, entry.as_ref());
+        self.update_preview(index, entry.as_ref());
         self.notify_place_changed();
     }
 
@@ -623,7 +603,7 @@ impl Inner {
     fn go_to_place(self: &Rc<Self>, place: Place, replay: bool) {
         self.replaying.set(replay);
         self.truncate_columns(0);
-        self.hide_placeholder();
+        self.hide_preview();
         *self.nav.borrow_mut() = Navigation::from_place(&place);
         let dirs: Vec<Location> = place.dirs().cloned().collect();
         for (index, dir) in dirs.iter().enumerate() {
@@ -663,28 +643,31 @@ impl Inner {
         }
     }
 
-    fn hide_placeholder(&self) {
-        if self.placeholder.parent().is_some() {
-            self.container.remove(&self.placeholder);
+    fn hide_preview(&self) {
+        if self.preview.widget().parent().is_some() {
+            self.container.remove(self.preview.widget());
         }
+        self.preview.clear();
     }
 
-    /// Shows a stand-in preview after the last column when a non-folder is selected.
-    fn update_placeholder(self: &Rc<Self>, index: usize, entry: Option<&Entry>) {
-        self.hide_placeholder();
+    /// Shows the preview pane after the last column when a non-folder is selected.
+    fn update_preview(self: &Rc<Self>, index: usize, entry: Option<&Entry>) {
         let is_last = index + 1 == self.slots.borrow().len();
         match entry {
             Some(entry) if is_last && !entry.is_dir_like() => {
-                self.placeholder_name.set_text(&entry.display_name);
-                self.container.append(&self.placeholder);
-                let target = self.slots.borrow().len();
-                self.request_scroll(target);
+                let widget = self.preview.widget();
+                if widget.parent().is_none() {
+                    self.container.append(widget);
+                    let target = self.slots.borrow().len();
+                    self.request_scroll(target);
+                }
+                self.preview.show(entry);
             }
-            _ => {}
+            _ => self.hide_preview(),
         }
     }
 
-    /// Scrolls the column at `index` (or the placeholder, when `index` equals the column count)
+    /// Scrolls the column at `index` (or the preview pane, when `index` equals the column count)
     /// into view as soon as layout has given it a size, which is a few frames away.
     fn request_scroll(self: &Rc<Self>, index: usize) {
         self.pending_visible.set(Some(index));
@@ -709,7 +692,9 @@ impl Inner {
         };
         let widget: gtk4::Widget = match self.slots.borrow().get(index) {
             Some(slot) => slot.column.widget().clone().upcast(),
-            None if self.placeholder.parent().is_some() => self.placeholder.clone().upcast(),
+            None if self.preview.widget().parent().is_some() => {
+                self.preview.widget().clone().upcast()
+            }
             None => {
                 // The target went away (for example the columns were truncated).
                 self.pending_visible.set(None);

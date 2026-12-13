@@ -11,6 +11,8 @@ mod icons;
 mod logging;
 mod menu;
 mod pathbar;
+mod pool;
+mod preview_pane;
 mod sidebar;
 mod style;
 mod window;

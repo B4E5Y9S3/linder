@@ -181,10 +181,15 @@ impl PreviewProvider for ImagePreview {
             let op = next_op_id();
             let started = std::time::Instant::now();
             tracing::info!(op, "preview started");
+            let mut guard = LogIfCancelled {
+                op,
+                finished: false,
+            };
             let outcome =
                 run_blocking(pool.as_ref(), move |token| decode_job(&path, &cache, token))
                     .await
                     .unwrap_or(Err(PreviewSkip::Failed));
+            guard.finished = true;
             tracing::info!(
                 op,
                 ok = outcome.is_ok(),
@@ -195,6 +200,20 @@ impl PreviewProvider for ImagePreview {
             outcome
         }
         .boxed_local()
+    }
+}
+
+/// Logs when a preview future is dropped before it finished (the selection moved on).
+struct LogIfCancelled {
+    op: u64,
+    finished: bool,
+}
+
+impl Drop for LogIfCancelled {
+    fn drop(&mut self) {
+        if !self.finished {
+            tracing::info!(op = self.op, "preview cancelled");
+        }
     }
 }
 

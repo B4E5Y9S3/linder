@@ -5,3 +5,4 @@ crates/linder-app/src/column.rs
 crates/linder-app/src/columns_view.rs
 crates/linder-app/src/sidebar.rs
 crates/linder-app/src/pathbar.rs
+crates/linder-app/src/preview_pane.rs
