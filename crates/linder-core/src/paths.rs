@@ -15,6 +15,16 @@ pub fn home_dir() -> PathBuf {
     home_from(&|k| std::env::var_os(k))
 }
 
+/// The user's cache directory, `$XDG_CACHE_HOME` (shared with other programs; not the app's own
+/// subfolder, because the thumbnail cache is shared between file managers).
+pub fn cache_home() -> PathBuf {
+    let env = |k: &str| std::env::var_os(k);
+    match env("XDG_CACHE_HOME") {
+        Some(v) if Path::new(&v).is_absolute() => PathBuf::from(v),
+        _ => home_from(&env).join(".cache"),
+    }
+}
+
 /// Directory for settings: `$XDG_CONFIG_HOME/<app-id>/`.
 pub fn config_dir() -> PathBuf {
     app_dir(&|k| std::env::var_os(k), "XDG_CONFIG_HOME", ".config")

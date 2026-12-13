@@ -11,9 +11,13 @@ pub mod entry;
 pub mod error;
 pub mod listing;
 pub mod location;
+pub mod mime;
 pub mod navigation;
 pub mod paths;
+pub mod pool;
+pub mod preview;
 pub mod telemetry;
+pub mod thumbs;
 pub mod typeahead;
 
 #[cfg(test)]
@@ -25,6 +29,12 @@ pub use error::{CoreError, ErrorKind};
 pub use listing::{Listing, ListingChange, ListingConfig};
 pub use location::{Location, Scheme};
 pub use navigation::{History, NavChange, NavColumn, Navigation, Place};
+pub use pool::{BlockingPool, CancelToken, run_blocking};
+pub use preview::{
+    ImagePreview, Metadata, PreviewContext, PreviewImage, PreviewProvider, PreviewRegistry,
+    PreviewSkip,
+};
+pub use thumbs::ThumbCache;
 pub use typeahead::TypeAhead;
 
 /// Reverse-DNS application ID. Names the `.desktop` file, the icon and the XDG directories.
