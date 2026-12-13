@@ -37,8 +37,10 @@ knows nothing about GIO's file/I-O side (it only uses GTK's own list-model types
 | `navigation` | Pure state machine: stack of columns, selection per column, symlink-cycle refusal by entry identity; back/forward history arrives in 0.0.3. Also `Place` and `History` (D-027). Owned by the app's `ColumnsView` (D-022). Toolkit-free and unit-tested. |
 | `typeahead` | `TypeAhead`: the type-to-select buffer with an injected clock; pairs with `Listing::find_prefix`. |
 | `ops` | Operations as command objects (`Copy`, `Move`, `Trash`, `Rename`, `NewFolder`, ...). Job queue, progress events, cancellation, conflict policy (replace / skip / keep both, apply to all), per-job errors. Each command can later describe its inverse (undo is not in v1). |
-| `preview` | `Preview` trait; providers: `MetadataPreview`, `ImagePreview`. Reads regular files only. |
-| `thumbs` | Freedesktop thumbnail-spec cache, read-through, shared with other file managers. Decoder: `image` crate. |
+| `preview` | `Metadata` (facts about an entry), `PreviewProvider` trait with `ImagePreview` (D-031), `PreviewRegistry`. Reads regular files only. |
+| `thumbs` | Freedesktop thumbnail-spec cache ("large" class), read-through, shared with other file managers. Decoder: `image` crate. |
+| `pool` | `BlockingPool` (implemented by the app), `CancelToken`, `run_blocking` (D-032). |
+| `mime` | Icon names for content types (pure) and their descriptions (GIO). |
 | `config` | Settings structs, TOML via `serde`, XDG paths. 0.0.3: sidebar pins only; per-folder view state and the rest arrive in 0.0.7. Invalid files are moved aside, never fatal. |
 
 ## linder-app modules
@@ -46,7 +48,7 @@ knows nothing about GIO's file/I-O side (it only uses GTK's own list-model types
 `application` (GtkApplication, app ID, CLI args) · `window` · `toolbar` (Finder-style
 headerbar) · `sidebar` · `columns_view` (`ColumnsView`: owns `Navigation`, one loading/watching task per column, keyboard handling, preview placeholder) · `column`
 (a `GtkListView` over a `gio::ListStore<EntryObject>`, with a resize handle) · `preview_pane` · `tabs` · `ops_ui`
-· `style.css` (loaded by `style.rs`) · `icons` (bundled theme) · `sidebar` · `pathbar` · `menu` · `shortcuts` · `i18n` · `logging` (subscriber setup).
+· `preview_pane` (the preview column) · `pool` (decoding threads) · `style.css` (loaded by `style.rs`) · `icons` (bundled theme) · `sidebar` · `pathbar` · `menu` · `shortcuts` · `i18n` · `logging` (subscriber setup).
 
 The app also supplies the core with a **blocking-task pool** (trait object) for image
 decoding and similar. The core never spawns threads.

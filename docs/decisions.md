@@ -156,3 +156,20 @@ Extended by 0.0.7.
 The sidebar lists user-visible, non-shadowed mounts that have a local folder (from GIO's volume monitor), with an
 eject button that unmounts and ejects when possible. Unmounted drives and click-to-mount are later. Names of drives
 and their icon names come from the monitor; the app tries `<icon>-symbolic` first and falls back to generic drive icons.
+
+## D-031 · Image previews: formats, limits and the thumbnail cache · Accepted · 2026-12-13
+Refines D-012. PNG, JPEG, GIF (first frame), WebP and BMP via the `image` crate (only those features). Limits: 64 MiB file,
+50 megapixels, 16,384 px per side, 256 MiB decoder allocation; anything above shows "Too large to preview." Only regular
+files are ever opened (a FIFO or a link to one is refused before opening). The shared freedesktop cache is used with the
+"large" (256 px) class only: read-through, valid when the stored URI, modification time and size match; written back only
+when the image is bigger than 256 px. GIO validates the files we write.
+
+## D-032 · Blocking work runs on an app-provided pool with cancellation · Accepted · 2026-12-13
+The core defines `BlockingPool` and `run_blocking` (a future whose drop cancels a not-yet-started job and signals a running
+one through a `CancelToken`); the app supplies a two-thread pool. The core never spawns threads (D-007). Moving the
+selection drops the previous preview future, so quick arrow-key movement decodes only what is left selected.
+
+## D-033 · Content-type icons come from a pure name mapping · Accepted · 2026-12-13
+`mime::icon_names` maps `image/png` to `image-png`, then `image-x-generic`, then `text-x-generic`, following the
+freedesktop naming convention, without GIO. Rows in every column and the preview use it; the human description of a
+type ("JPEG image") comes from GIO behind the `backend-gio` feature.

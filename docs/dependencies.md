@@ -13,7 +13,9 @@ Record every crate here when it is added (purpose, where it is used). No depende
 | `tracing-appender` | app | Log files in the XDG state dir | 0.0.1 |
 | `gettext-rs` | app | Translations | 0.0.1 |
 | `tempfile` | core (dev) | Temp dirs in tests | 0.0.1 |
-| `image` | core | Image decoding for previews/thumbnails | 0.0.4 |
+| `image` (features `png`, `jpeg`, `gif`, `webp`, `bmp` only) | core | Image decoding for previews | 0.0.4 |
+| `png` | core | Reading and writing thumbnail PNGs with their text chunks | 0.0.4 |
+| `md5` | core | File name of a cached thumbnail (MD5 of the file URI), as the spec requires | 0.0.4 |
 | `serde`, `toml` | core | Settings and state files | 0.0.3 (pins), 0.0.7 |
 
 Versions are declared once in the workspace `Cargo.toml` (`[workspace.dependencies]`).
