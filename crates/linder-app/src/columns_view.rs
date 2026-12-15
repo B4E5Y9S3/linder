@@ -652,9 +652,15 @@ impl Inner {
 
     /// Shows the preview pane after the last column when a non-folder is selected.
     fn update_preview(self: &Rc<Self>, index: usize, entry: Option<&Entry>) {
+        // Only the last column decides what the preview shows. An earlier column reporting its
+        // (unchanged) selection, for example when its listing is updated, must leave it alone;
+        // opening a folder hides the preview when its new column is added.
         let is_last = index + 1 == self.slots.borrow().len();
+        if !is_last {
+            return;
+        }
         match entry {
-            Some(entry) if is_last && !entry.is_dir_like() => {
+            Some(entry) if !entry.is_dir_like() => {
                 let widget = self.preview.widget();
                 if widget.parent().is_none() {
                     self.container.append(widget);
@@ -670,6 +676,13 @@ impl Inner {
     /// Scrolls the column at `index` (or the preview pane, when `index` equals the column count)
     /// into view as soon as layout has given it a size, which is a few frames away.
     fn request_scroll(self: &Rc<Self>, index: usize) {
+        // Two requests can arrive before layout (opening a folder asks for its column, showing
+        // the preview asks for the pane after it). Keep the one further right: it is the one that
+        // makes the other visible too.
+        let index = self
+            .pending_visible
+            .get()
+            .map_or(index, |pending| pending.max(index));
         self.pending_visible.set(Some(index));
         let weak = Rc::downgrade(self);
         self.container.add_tick_callback(move |_, _| {

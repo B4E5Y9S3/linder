@@ -17,8 +17,9 @@ use linder_core::{
 use crate::i18n::tr;
 use crate::pool::ThreadPool;
 
-/// Width of the pane, in pixels.
-const WIDTH: i32 = 300;
+/// Narrowest the pane gets, in pixels. It grows to fill whatever width the columns leave free,
+/// like the preview column in the Finder.
+const MIN_WIDTH: i32 = 300;
 /// Least height reserved for the picture or icon (a tall picture makes the area taller).
 const VISUAL_HEIGHT: i32 = 140;
 /// Worker threads decoding previews.
@@ -28,6 +29,7 @@ struct Inner {
     root: gtk4::ScrolledWindow,
     icon: gtk4::Image,
     picture: gtk4::Picture,
+    picture_slot: gtk4::Fixed,
     name: gtk4::Label,
     kind: gtk4::Label,
     note: gtk4::Label,
@@ -52,16 +54,23 @@ impl PreviewPane {
             .pixel_size(96)
             .valign(gtk4::Align::Center)
             .build();
-        let picture = gtk4::Picture::builder()
-            .content_fit(gtk4::ContentFit::Contain)
-            .can_shrink(true)
+        // The picture is a 256 px thumbnail and must never be stretched to fill a wide pane. A
+        // `Picture` sized by its parent would grow with the available width, so it sits in a
+        // `Fixed`, which always asks for the child's own size; the `Fixed` is centered.
+        // `can_shrink` defaults to true; a `Fixed` allocates a child its *minimum* size, which would
+        // then be zero.
+        let picture = gtk4::Picture::builder().can_shrink(false).build();
+        let picture_slot = gtk4::Fixed::builder()
+            .halign(gtk4::Align::Center)
+            .valign(gtk4::Align::Start)
             .visible(false)
             .build();
+        picture_slot.put(&picture, 0.0, 0.0);
         let visual = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
         visual.set_height_request(VISUAL_HEIGHT);
         visual.set_valign(gtk4::Align::Start);
         visual.append(&icon);
-        visual.append(&picture);
+        visual.append(&picture_slot);
 
         let name = gtk4::Label::builder()
             .wrap(true)
@@ -97,7 +106,8 @@ impl PreviewPane {
         let root = gtk4::ScrolledWindow::builder()
             .child(&content)
             .hscrollbar_policy(gtk4::PolicyType::Never)
-            .width_request(WIDTH)
+            .width_request(MIN_WIDTH)
+            .hexpand(true)
             .css_classes(["linder-preview"])
             .build();
 
@@ -110,6 +120,7 @@ impl PreviewPane {
                 root,
                 icon,
                 picture,
+                picture_slot,
                 name,
                 kind,
                 note,
@@ -168,7 +179,7 @@ impl Inner {
     }
 
     fn show_metadata(&self, metadata: &Metadata) {
-        self.picture.set_visible(false);
+        self.picture_slot.set_visible(false);
         self.picture.set_paintable(gdk::Paintable::NONE);
         self.icon.set_visible(true);
         self.icon
@@ -230,7 +241,7 @@ impl Inner {
                     image.width as usize * 4,
                 );
                 self.picture.set_paintable(Some(&texture));
-                self.picture.set_visible(true);
+                self.picture_slot.set_visible(true);
                 self.icon.set_visible(false);
                 if let Some((width, height)) = image.source_size {
                     let row = self.facts.last_child().map_or(0, |_| self.fact_rows());
