@@ -173,3 +173,10 @@ selection drops the previous preview future, so quick arrow-key movement decodes
 `mime::icon_names` maps `image/png` to `image-png`, then `image-x-generic`, then `text-x-generic`, following the
 freedesktop naming convention, without GIO. Rows in every column and the preview use it; the human description of a
 type ("JPEG image") comes from GIO behind the `backend-gio` feature.
+
+## D-034 · The preview is the rightmost column and fills the remaining width · Accepted · 2026-12-14
+Refines D-012 and D-031 (placement and size only). Like the Finder, the preview is the last column: it follows the last
+folder column and stretches to fill the width the columns leave free (at least 300 px), so in a short chain it reaches the
+right edge of the window and in a long chain the columns scroll until it is fully visible. An overlay anchored to the right
+edge was proposed and dropped in favor of this. The picture is never scaled to the pane (it is a 256 px thumbnail): it keeps
+its own size, centered. Only the last column decides whether the preview is shown.
