@@ -1,40 +1,66 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! A tiny one-item context menu.
+//! Context menus.
+
+use std::rc::Rc;
 
 use gtk4::prelude::*;
-use gtk4::{gdk, glib};
+use gtk4::{gdk, gio, glib};
 
-/// Shows a popover with a single button at `(x, y)` inside `parent`. `on_click` runs when the
-/// button is pressed; the popover closes itself and is removed afterwards.
-pub fn show_single_item(
-    parent: &gtk4::Widget,
-    x: f64,
-    y: f64,
-    label: &str,
-    on_click: impl Fn() + 'static,
-) {
-    let button = gtk4::Button::with_label(label);
-    button.add_css_class("flat");
-    let popover = gtk4::Popover::builder()
-        .child(&button)
-        .has_arrow(false)
-        .halign(gtk4::Align::Start)
-        .build();
+/// One line of a menu.
+pub enum Item {
+    Action(String, Rc<dyn Fn()>),
+    Submenu(String, Vec<Item>),
+}
+
+impl Item {
+    pub fn action(label: String, run: impl Fn() + 'static) -> Self {
+        Self::Action(label, Rc::new(run))
+    }
+}
+
+/// Shows `items` in a popover at `(x, y)` inside `parent`. It removes itself when closed.
+pub fn show(parent: &gtk4::Widget, x: f64, y: f64, items: Vec<Item>) {
+    let actions = gio::SimpleActionGroup::new();
+    let mut next = 0;
+    let model = build(items, &actions, &mut next);
+    let popover = gtk4::PopoverMenu::from_model(Some(&model));
+    popover.insert_action_group("menu", Some(&actions));
+    popover.set_has_arrow(false);
+    popover.set_halign(gtk4::Align::Start);
     popover.set_parent(parent);
     popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
-
-    // The popover owns the button, which owns this handler: hold the popover weakly.
-    let weak = popover.downgrade();
-    button.connect_clicked(move |_| {
-        if let Some(popover) = weak.upgrade() {
-            popover.popdown();
-        }
-        on_click();
-    });
-    // A popover parented to a widget must be unparented before the widget goes away.
+    // Unparented later: the chosen action runs after the popover has closed.
     popover.connect_closed(|popover| {
         let popover = popover.clone();
         glib::idle_add_local_once(move || popover.unparent());
     });
     popover.popup();
+}
+
+fn build(items: Vec<Item>, actions: &gio::SimpleActionGroup, next: &mut u32) -> gio::Menu {
+    let menu = gio::Menu::new();
+    for item in items {
+        match item {
+            Item::Action(label, run) => {
+                let name = format!("item{next}");
+                *next += 1;
+                let action = gio::SimpleAction::new(&name, None);
+                // Run once the menu is gone, so that the action can move focus.
+                action.connect_activate(move |_, _| {
+                    let run = run.clone();
+                    glib::idle_add_local_once(move || run());
+                });
+                actions.add_action(&action);
+                // An underscore would otherwise mark a mnemonic.
+                menu.append(
+                    Some(&label.replace('_', "__")),
+                    Some(&format!("menu.{name}")),
+                );
+            }
+            Item::Submenu(label, children) => {
+                menu.append_submenu(Some(&label), &build(children, actions, next));
+            }
+        }
+    }
+    menu
 }

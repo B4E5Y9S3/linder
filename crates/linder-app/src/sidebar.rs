@@ -283,13 +283,17 @@ impl Sidebar {
         click.connect_pressed(move |gesture, _, x, y| {
             gesture.set_state(gtk4::EventSequenceState::Claimed);
             let (weak, pin) = (weak.clone(), pin.clone());
-            menu::show_single_item(&row_widget, x, y, &tr("Remove from Sidebar"), move || {
-                let Some(inner) = weak.upgrade() else { return };
-                let handler = inner.on_unpin.borrow().clone();
-                if let Some(handler) = handler {
-                    handler(pin.clone());
+            let remove = menu::Item::action(tr("Remove from Sidebar"), {
+                let (weak, pin) = (weak.clone(), pin.clone());
+                move || {
+                    let Some(inner) = weak.upgrade() else { return };
+                    let handler = inner.on_unpin.borrow().clone();
+                    if let Some(handler) = handler {
+                        handler(pin.clone());
+                    }
                 }
             });
+            menu::show(&row_widget, x, y, vec![remove]);
         });
         row.add_controller(click);
     }

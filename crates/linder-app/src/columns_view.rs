@@ -17,11 +17,11 @@ use gtk4::{gdk, glib};
 use linder_core::backend::{Backend, WatchEvent};
 use linder_core::{
     CoreError, Entry, History, Listing, ListingChange, ListingConfig, Location, NavChange,
-    Navigation, Place, TypeAhead,
+    Navigation, Place, Scheme, TypeAhead, validate_name,
 };
 
 use crate::column::Column;
-use crate::errors::message_for_listing;
+use crate::errors::{message_for_listing, message_for_name};
 use crate::i18n::tr;
 use crate::preview_pane::PreviewPane;
 
@@ -29,8 +29,32 @@ use crate::preview_pane::PreviewPane;
 /// over a list of folders does not fill the history with every folder passed.
 const HISTORY_SETTLE: Duration = Duration::from_millis(500);
 
-/// Called with a right-clicked entry, its row widget and the click position inside the row.
-type MenuHandler = Rc<dyn Fn(Entry, gtk4::Widget, f64, f64)>;
+/// Something the user asked for that the view itself does not carry out.
+pub enum Action {
+    Open(Entry),
+    Rename {
+        item: Location,
+        name: String,
+    },
+    Trash(Entry),
+    Delete(Entry),
+    NewFolder(Location),
+    /// Show a context menu for `entry` (or for empty space in `dir`) at `(x, y)` in `widget`.
+    Menu {
+        entry: Option<Entry>,
+        dir: Location,
+        widget: gtk4::Widget,
+        x: f64,
+        y: f64,
+    },
+}
+
+type ActionHandler = Rc<dyn Fn(Action)>;
+
+/// True for items directly in the trash, the only ones that can be put back or deleted.
+pub fn is_trashed_item(location: &Location) -> bool {
+    location.parent() == Some(Location::trash())
+}
 
 struct Slot {
     column: Column,
@@ -73,7 +97,9 @@ struct Inner {
     replaying: Cell<bool>,
     record_timer: RefCell<Option<glib::SourceId>>,
     listeners: RefCell<Vec<Rc<dyn Fn()>>>,
-    menu: RefCell<Option<MenuHandler>>,
+    actions: RefCell<Option<ActionHandler>>,
+    /// An item to select (and maybe rename) as soon as its folder lists it.
+    reveal: RefCell<Option<(Location, Location, bool)>>,
 }
 
 /// The widget showing the columns. Cloning gives another handle to the same view.
@@ -127,7 +153,8 @@ impl ColumnsView {
             replaying: Cell::new(false),
             record_timer: RefCell::new(None),
             listeners: RefCell::new(Vec::new()),
-            menu: RefCell::new(None),
+            actions: RefCell::new(None),
+            reveal: RefCell::new(None),
         });
 
         // Capture phase: arrow keys must reach us before the list widgets use them to move
@@ -193,9 +220,27 @@ impl ColumnsView {
         self.inner.listeners.borrow_mut().push(Rc::new(f));
     }
 
-    /// Calls `f` when the user right-clicks an entry in any column.
-    pub fn connect_entry_context_menu(&self, f: impl Fn(Entry, gtk4::Widget, f64, f64) + 'static) {
-        *self.inner.menu.borrow_mut() = Some(Rc::new(f));
+    /// Calls `f` when the user asks for something to be done to a file.
+    pub fn connect_action(&self, f: impl Fn(Action) + 'static) {
+        *self.inner.actions.borrow_mut() = Some(Rc::new(f));
+    }
+
+    /// Selects `item` in the column showing `dir` once it is listed, and optionally starts
+    /// renaming it.
+    pub fn reveal(&self, dir: Location, item: Location, rename: bool) {
+        *self.inner.reveal.borrow_mut() = Some((dir, item, rename));
+        self.inner.try_reveal();
+    }
+
+    /// Gives keyboard focus back to the column showing `dir`.
+    pub fn focus_dir(&self, dir: &Location) {
+        let index = self.inner.nav.borrow().column_of(dir);
+        if let Some(index) = index
+            && let Some(slot) = self.inner.slots.borrow().get(index)
+        {
+            self.inner.active.set(index);
+            slot.column.focus();
+        }
     }
 
     /// The widget to put into a window.
@@ -247,10 +292,26 @@ impl Inner {
         column.connect_context_menu({
             let weak = weak.clone();
             move |entry, widget, x, y| {
+                if let Some(inner) = weak.upgrade() {
+                    inner.menu(index, entry, &widget, x, y);
+                }
+            }
+        });
+        column.connect_activate({
+            let weak = weak.clone();
+            move |position| {
                 let Some(inner) = weak.upgrade() else { return };
-                let handler = inner.menu.borrow().clone();
-                if let Some(handler) = handler {
-                    handler(entry, widget, x, y);
+                let entry = inner
+                    .slots
+                    .borrow()
+                    .get(index)
+                    .and_then(|s| s.listing.get(position as usize));
+                // Folders already open when selected; trashed files cannot be opened.
+                if let Some(entry) = entry
+                    && !entry.is_dir_like()
+                    && entry.location.scheme() != Scheme::Trash
+                {
+                    inner.act(Action::Open(entry));
                 }
             }
         });
@@ -354,8 +415,13 @@ impl Inner {
         // Updating the list model can move or briefly drop the selection. Remember what was
         // selected, apply quietly, put the selection back, and only then tell navigation.
         let before = column.selected_location();
+        let had_focus = column.has_focus();
         self.suppress.set(true);
         column.apply(changes, &listing);
+        // Removing the focused row (trash, delete) would hand the keyboard to the sidebar.
+        if had_focus && !column.has_focus() {
+            column.focus();
+        }
         if let Some(location) = &before
             && column.selected_location().as_ref() != Some(location)
             && let Some(position) = column.position_of(location)
@@ -385,13 +451,151 @@ impl Inner {
             select_first.set(false);
             column.select_position(0);
         }
+        self.try_reveal();
+    }
+
+    // ---- actions ----------------------------------------------------------------------------
+
+    fn act(&self, action: Action) {
+        let handler = self.actions.borrow().clone();
+        if let Some(handler) = handler {
+            handler(action);
+        }
+    }
+
+    /// Reports a context menu request, in coordinates of the whole view so that the menu does
+    /// not depend on a row that may be recycled.
+    fn menu(&self, index: usize, entry: Option<Entry>, widget: &gtk4::Widget, x: f64, y: f64) {
+        let dir = self.nav.borrow().column(index).map(|c| c.dir().clone());
+        let point = gtk4::graphene::Point::new(x as f32, y as f32);
+        if let Some(dir) = dir
+            && let Some(point) = widget.compute_point(&self.scrolled, &point)
+        {
+            self.act(Action::Menu {
+                entry,
+                dir,
+                widget: self.scrolled.clone().upcast(),
+                x: f64::from(point.x()),
+                y: f64::from(point.y()),
+            });
+        }
+    }
+
+    fn selected_in(&self, index: usize) -> Option<Entry> {
+        self.slots
+            .borrow()
+            .get(index)
+            .and_then(|s| s.column.selected_entry())
+    }
+
+    fn try_reveal(self: &Rc<Self>) {
+        let Some((dir, item, rename)) = self.reveal.borrow().clone() else {
+            return;
+        };
+        let Some(index) = self.nav.borrow().column_of(&dir) else {
+            return;
+        };
+        let found = self.slots.borrow().get(index).and_then(|s| {
+            s.column
+                .position_of(&item)
+                .map(|position| (s.column.clone(), position))
+        });
+        let Some((column, position)) = found else {
+            return;
+        };
+        self.reveal.borrow_mut().take();
+        self.active.set(index);
+        column.select_position(position);
+        if rename {
+            self.begin_rename(index);
+        }
+    }
+
+    fn begin_rename(self: &Rc<Self>, index: usize) {
+        let Some(entry) = self.selected_in(index) else {
+            return;
+        };
+        if entry.location.scheme() == Scheme::Trash {
+            return;
+        }
+        let Some((column, listing)) = self
+            .slots
+            .borrow()
+            .get(index)
+            .map(|s| (s.column.clone(), s.listing.clone()))
+        else {
+            return;
+        };
+        let item = entry.location.clone();
+        let weak = Rc::downgrade(self);
+        column.start_rename(
+            &entry,
+            {
+                let item = item.clone();
+                move |name| {
+                    validate_name(name, |n| listing.contains_name(n, &item))
+                        .err()
+                        .map(message_for_name)
+                }
+            },
+            move |name| {
+                if let Some(inner) = weak.upgrade() {
+                    inner.act(Action::Rename {
+                        item: item.clone(),
+                        name,
+                    });
+                }
+            },
+        );
+    }
+
+    /// Delete moves to the trash; Shift+Delete, or Delete inside the trash, removes for good.
+    fn delete_selected(&self, permanently: bool) {
+        let Some(entry) = self.selected_in(self.active.get()) else {
+            return;
+        };
+        if entry.location.scheme() == Scheme::Trash {
+            if is_trashed_item(&entry.location) {
+                self.act(Action::Delete(entry));
+            }
+        } else if permanently {
+            self.act(Action::Delete(entry));
+        } else {
+            self.act(Action::Trash(entry));
+        }
+    }
+
+    /// The Menu key: the context menu of the selected row, or of the column.
+    fn keyboard_menu(&self) {
+        let index = self.active.get();
+        let entry = self.selected_in(index);
+        let widget: Option<gtk4::Widget> = self.slots.borrow().get(index).and_then(|s| {
+            entry
+                .as_ref()
+                .and_then(|e| s.column.row_of(&e.location))
+                .map(|row| row.upcast())
+                .or_else(|| Some(s.column.widget().clone().upcast()))
+        });
+        if let Some(widget) = widget {
+            self.menu(index, entry, &widget, 24.0, 20.0);
+        }
     }
 
     // ---- keyboard ---------------------------------------------------------------------------
 
     /// Handles Finder-style keys. Up/Down and the rest are left to the focused list.
     fn on_key(self: &Rc<Self>, key: gdk::Key, state: gdk::ModifierType) -> glib::Propagation {
+        // While a name is being typed, every key belongs to the text field.
+        if self
+            .scrolled
+            .root()
+            .and_then(|root| root.focus())
+            .is_some_and(|focus| focus.is::<gtk4::Text>())
+        {
+            return glib::Propagation::Proceed;
+        }
         let ctrl = state.contains(gdk::ModifierType::CONTROL_MASK);
+        let shift = state.contains(gdk::ModifierType::SHIFT_MASK);
         if state.contains(gdk::ModifierType::ALT_MASK) {
             match key {
                 gdk::Key::Left | gdk::Key::KP_Left => {
@@ -413,6 +617,40 @@ impl Inner {
             return glib::Propagation::Proceed;
         }
         match key {
+            gdk::Key::F2 => {
+                self.begin_rename(self.active.get());
+                glib::Propagation::Stop
+            }
+            gdk::Key::Delete | gdk::Key::KP_Delete if !ctrl => {
+                self.delete_selected(shift);
+                glib::Propagation::Stop
+            }
+            gdk::Key::Menu => {
+                self.keyboard_menu();
+                glib::Propagation::Stop
+            }
+            gdk::Key::F10 if shift => {
+                self.keyboard_menu();
+                glib::Propagation::Stop
+            }
+            gdk::Key::n | gdk::Key::N if ctrl && shift => {
+                let dir = self.nav.borrow().place().current_dir().clone();
+                if dir.scheme() != Scheme::Trash {
+                    self.act(Action::NewFolder(dir));
+                }
+                glib::Propagation::Stop
+            }
+            gdk::Key::Return | gdk::Key::KP_Enter
+                if !ctrl
+                    && self.selected_in(self.active.get()).is_some_and(|e| {
+                        !e.is_dir_like() && e.location.scheme() != Scheme::Trash
+                    }) =>
+            {
+                if let Some(entry) = self.selected_in(self.active.get()) {
+                    self.act(Action::Open(entry));
+                }
+                glib::Propagation::Stop
+            }
             gdk::Key::Right | gdk::Key::KP_Right | gdk::Key::Return | gdk::Key::KP_Enter
                 if !ctrl =>
             {

@@ -20,9 +20,36 @@ pub const MAX_WIDTH: i32 = 600;
 /// Width of the grab area between two columns.
 const HANDLE_WIDTH: i32 = 7;
 
-/// Called when the user right-clicks a row: the row's entry, the row widget and the click
-/// position inside it.
-type MenuCallback = Rc<dyn Fn(Entry, gtk4::Widget, f64, f64)>;
+/// Called when the user right-clicks: the row's entry (`None` on empty space), the widget
+/// that was clicked and the click position inside it.
+type MenuCallback = Rc<dyn Fn(Option<Entry>, gtk4::Widget, f64, f64)>;
+
+/// Returns why a name cannot be used.
+type NameCheck = Rc<dyn Fn(&str) -> Option<String>>;
+
+/// A name being edited in place. It lives in the column, not the row, because rows are
+/// recycled.
+struct Edit {
+    location: Location,
+    text: String,
+    /// Characters selected when editing starts: the name without its extension.
+    stem: i32,
+    error: Option<String>,
+    check: NameCheck,
+    commit: Rc<dyn Fn(String)>,
+}
+
+type EditState = Rc<RefCell<Option<Edit>>>;
+
+/// How many characters of `name` to select for renaming: all of a folder's name, and a file's
+/// name up to its extension.
+fn stem_length(name: &str, is_dir: bool) -> i32 {
+    let stem = match name.rfind('.') {
+        Some(dot) if dot > 0 && !is_dir => &name[..dot],
+        _ => name,
+    };
+    stem.chars().count() as i32
+}
 
 /// A column showing one directory. Cloning gives another handle to the same widgets.
 #[derive(Clone)]
@@ -34,6 +61,9 @@ pub struct Column {
     error: gtk4::Label,
     notice: gtk4::Label,
     menu: Rc<RefCell<Option<MenuCallback>>>,
+    edit: EditState,
+    /// Every row widget ever made, to find the one showing a given entry.
+    items: Rc<RefCell<Vec<gtk4::glib::WeakRef<gtk4::ListItem>>>>,
 }
 
 impl Column {
@@ -49,14 +79,19 @@ impl Column {
             .build();
 
         let menu: Rc<RefCell<Option<MenuCallback>>> = Rc::new(RefCell::new(None));
+        let edit: EditState = Rc::default();
+        let items: Rc<RefCell<Vec<gtk4::glib::WeakRef<gtk4::ListItem>>>> = Rc::default();
         let factory = gtk4::SignalListItemFactory::new();
         factory.connect_setup({
             let menu = menu.clone();
+            let (edit, items) = (edit.clone(), items.clone());
             move |_, item| {
                 let Some(item) = item.downcast_ref::<gtk4::ListItem>() else {
                     return;
                 };
                 let row = build_row();
+                items.borrow_mut().push(item.downgrade());
+                wire_editor(&row, item, &edit);
                 // Right-click asks the owner of the column to show a menu for this row's entry.
                 // The list item is held weakly: it owns the row, which owns this handler.
                 let weak_item = item.downgrade();
@@ -71,7 +106,7 @@ impl Column {
                         let callback = menu.borrow().clone();
                         if let (Some(entry), Some(callback)) = (entry, callback) {
                             gesture.set_state(gtk4::EventSequenceState::Claimed);
-                            callback(entry, row.clone().upcast(), x, y);
+                            callback(Some(entry), row.clone().upcast(), x, y);
                         }
                     }
                 });
@@ -79,7 +114,8 @@ impl Column {
                 item.set_child(Some(&row));
             }
         });
-        factory.connect_bind(|_, item| {
+        let bind_edit = edit.clone();
+        factory.connect_bind(move |_, item| {
             let Some(item) = item.downcast_ref::<gtk4::ListItem>() else {
                 return;
             };
@@ -90,6 +126,7 @@ impl Column {
                 return;
             };
             bind_row(&row, &object.entry());
+            show_editor(&row, &object.location(), &bind_edit);
         });
 
         let list = gtk4::ListView::new(Some(selection.clone()), Some(factory));
@@ -98,6 +135,21 @@ impl Column {
             .vexpand(true)
             .hscrollbar_policy(gtk4::PolicyType::Never)
             .build();
+
+        // Right-click below the last row. Rows claim their own clicks first.
+        let background = gtk4::GestureClick::builder().button(3).build();
+        background.connect_pressed({
+            let menu = menu.clone();
+            let scrolled = scrolled.downgrade();
+            move |gesture, _, x, y| {
+                let callback = menu.borrow().clone();
+                if let (Some(callback), Some(widget)) = (callback, scrolled.upgrade()) {
+                    gesture.set_state(gtk4::EventSequenceState::Claimed);
+                    callback(None, widget.upcast(), x, y);
+                }
+            }
+        });
+        scrolled.add_controller(background);
 
         let error = message_label("error");
         let notice = message_label("warning");
@@ -122,7 +174,48 @@ impl Column {
             error,
             notice,
             menu,
+            edit,
+            items,
         }
+    }
+
+    /// Starts editing the name of `entry` in place.
+    pub fn start_rename(
+        &self,
+        entry: &Entry,
+        check: impl Fn(&str) -> Option<String> + 'static,
+        commit: impl Fn(String) + 'static,
+    ) {
+        *self.edit.borrow_mut() = Some(Edit {
+            location: entry.location.clone(),
+            text: entry.display_name.clone(),
+            stem: stem_length(&entry.display_name, entry.is_dir_like()),
+            error: None,
+            check: Rc::new(check),
+            commit: Rc::new(commit),
+        });
+        if let Some(row) = self.row_of(&entry.location) {
+            show_editor(&row, &entry.location, &self.edit);
+        }
+    }
+
+    /// The row widget currently showing `location`, if it is on screen.
+    pub fn row_of(&self, location: &Location) -> Option<gtk4::Box> {
+        self.items
+            .borrow()
+            .iter()
+            .filter_map(|item| item.upgrade())
+            .find(|item| {
+                item.item()
+                    .and_downcast::<EntryObject>()
+                    .is_some_and(|object| &object.location() == location)
+            })
+            .and_then(|item| item.child().and_downcast::<gtk4::Box>())
+    }
+
+    /// Calls `f` when a row is activated (double click).
+    pub fn connect_activate(&self, f: impl Fn(u32) + 'static) {
+        self.list.connect_activate(move |_, position| f(position));
     }
 
     /// The widget to put into the columns container.
@@ -222,8 +315,18 @@ impl Column {
     }
 
     /// Calls `f` when the user right-clicks a row.
-    pub fn connect_context_menu(&self, f: impl Fn(Entry, gtk4::Widget, f64, f64) + 'static) {
+    pub fn connect_context_menu(
+        &self,
+        f: impl Fn(Option<Entry>, gtk4::Widget, f64, f64) + 'static,
+    ) {
         *self.menu.borrow_mut() = Some(Rc::new(f));
+    }
+
+    /// Whether keyboard focus is somewhere in this column.
+    pub fn has_focus(&self) -> bool {
+        self.frame
+            .state_flags()
+            .contains(gtk4::StateFlags::FOCUS_WITHIN)
     }
 
     /// Moves keyboard focus into the list.
@@ -332,8 +435,18 @@ fn build_row() -> gtk4::Box {
     let link_badge = gtk4::Image::from_icon_name("external-link-symbolic");
     let chevron = gtk4::Image::from_icon_name("go-next-symbolic");
     let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let editor = gtk4::Entry::builder().visible(false).build();
+    editor.add_css_class("linder-rename");
+    let error = message_label("error");
+    error.set_margin_start(0);
+    error.set_margin_end(0);
+    let name = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    name.set_hexpand(true);
+    name.append(&label);
+    name.append(&editor);
+    name.append(&error);
     row.append(&icon);
-    row.append(&label);
+    row.append(&name);
     row.append(&link_badge);
     row.append(&chevron);
     row
@@ -341,8 +454,9 @@ fn build_row() -> gtk4::Box {
 
 fn bind_row(row: &gtk4::Box, entry: &Entry) {
     let icon = row.first_child().and_downcast::<gtk4::Image>();
-    let label = icon.as_ref().and_then(|w| w.next_sibling());
-    let badge = label.as_ref().and_then(|w| w.next_sibling());
+    let name = icon.as_ref().and_then(|w| w.next_sibling());
+    let label = name.as_ref().and_then(|w| w.first_child());
+    let badge = name.as_ref().and_then(|w| w.next_sibling());
     let chevron = badge.as_ref().and_then(|w| w.next_sibling());
     let (Some(icon), Some(label), Some(badge), Some(chevron)) = (
         icon,
@@ -376,6 +490,165 @@ fn bind_row(row: &gtk4::Box, entry: &Entry) {
     }
 }
 
+/// The label, text field and message of a row.
+fn name_widgets(row: &gtk4::Box) -> Option<(gtk4::Label, gtk4::Entry, gtk4::Label)> {
+    let name = row.first_child()?.next_sibling()?;
+    let label = name.first_child()?;
+    let editor = label.next_sibling()?;
+    let error = editor.next_sibling()?;
+    Some((
+        label.downcast().ok()?,
+        editor.downcast().ok()?,
+        error.downcast().ok()?,
+    ))
+}
+
+/// Shows the text field if this row's entry is the one being renamed, the label otherwise.
+fn show_editor(row: &gtk4::Box, location: &Location, edit: &EditState) {
+    let Some((label, editor, error)) = name_widgets(row) else {
+        return;
+    };
+    // Copied out first: setting the text runs the `changed` handler, which borrows again.
+    let state = edit
+        .borrow()
+        .as_ref()
+        .filter(|e| &e.location == location)
+        .map(|e| (e.text.clone(), e.stem, e.error.clone()));
+    label.set_visible(state.is_none());
+    editor.set_visible(state.is_some());
+    error.set_visible(false);
+    let Some((text, stem, message)) = state else {
+        return;
+    };
+    editor.set_text(&text);
+    if let Some(message) = message {
+        error.set_text(&message);
+        error.set_visible(true);
+    }
+    let editor = editor.downgrade();
+    // After the list has finished moving focus around for the selection.
+    gtk4::glib::idle_add_local_once(move || {
+        if let Some(editor) = editor.upgrade() {
+            editor.grab_focus_without_selecting();
+            editor.select_region(0, stem);
+        }
+    });
+}
+
+/// Ends editing. A name is applied only if it changed and passes the check.
+fn finish_edit(row: &gtk4::Box, edit: &EditState, apply: bool) {
+    let taken = edit.borrow_mut().take();
+    if let Some((label, editor, error)) = name_widgets(row) {
+        editor.set_visible(false);
+        error.set_visible(false);
+        label.set_visible(true);
+        if let Some(state) = taken
+            && apply
+        {
+            let name = editor.text().to_string();
+            if name != label.text() && (state.check)(&name).is_none() {
+                (state.commit)(name);
+            }
+        }
+    }
+}
+
+/// Connects a new row's text field: Enter applies, Escape cancels, leaving it applies.
+fn wire_editor(row: &gtk4::Box, item: &gtk4::ListItem, edit: &EditState) {
+    let Some((_, editor, error)) = name_widgets(row) else {
+        return;
+    };
+    let item = item.downgrade();
+    let edits_this = {
+        let edit = edit.clone();
+        Rc::new(move || {
+            let location = item
+                .upgrade()
+                .and_then(|item| item.item().and_downcast::<EntryObject>())
+                .map(|object| object.location());
+            edit.borrow()
+                .as_ref()
+                .is_some_and(|e| Some(&e.location) == location.as_ref())
+        })
+    };
+    editor.connect_changed({
+        let (edit, edits_this, error) = (edit.clone(), edits_this.clone(), error.clone());
+        move |editor| {
+            if edits_this()
+                && let Some(state) = edit.borrow_mut().as_mut()
+                && state.text != editor.text()
+            {
+                state.text = editor.text().to_string();
+                state.error = None;
+                error.set_visible(false);
+            }
+        }
+    });
+    editor.connect_activate({
+        let (edit, edits_this, error) = (edit.clone(), edits_this.clone(), error.clone());
+        let row = row.downgrade();
+        move |editor| {
+            let Some(row) = row.upgrade() else { return };
+            if !edits_this() {
+                return;
+            }
+            let check = edit.borrow().as_ref().map(|e| e.check.clone());
+            let unchanged = name_widgets(&row).is_some_and(|w| w.0.text() == editor.text());
+            match check.and_then(|check| check(&editor.text())) {
+                Some(message) if !unchanged => {
+                    error.set_text(&message);
+                    error.set_visible(true);
+                    if let Some(state) = edit.borrow_mut().as_mut() {
+                        state.error = Some(message);
+                    }
+                }
+                _ => {
+                    finish_edit(&row, &edit, true);
+                    row.parent().map(|cell| cell.grab_focus());
+                }
+            }
+        }
+    });
+    let keys = gtk4::EventControllerKey::new();
+    keys.connect_key_pressed({
+        let edit = edit.clone();
+        let row = row.downgrade();
+        move |_, key, _, _| {
+            if key != gtk4::gdk::Key::Escape {
+                return gtk4::glib::Propagation::Proceed;
+            }
+            if let Some(row) = row.upgrade() {
+                finish_edit(&row, &edit, false);
+                row.parent().map(|cell| cell.grab_focus());
+            }
+            gtk4::glib::Propagation::Stop
+        }
+    });
+    editor.add_controller(keys);
+    let focus = gtk4::EventControllerFocus::new();
+    focus.connect_leave({
+        let (edit, row) = (edit.clone(), row.downgrade());
+        move |controller| {
+            let (edit, row, edits_this) = (edit.clone(), row.clone(), edits_this.clone());
+            let editor = controller.widget();
+            gtk4::glib::idle_add_local_once(move || {
+                let (Some(row), Some(editor)) = (row.upgrade(), editor) else {
+                    return;
+                };
+                // Switching windows keeps the field as the window's focus widget.
+                let still_focused = editor
+                    .root()
+                    .and_then(|root| root.focus())
+                    .is_some_and(|focus| focus.is_ancestor(&editor));
+                if !still_focused && editor.is_mapped() && edits_this() {
+                    finish_edit(&row, &edit, true);
+                }
+            });
+        }
+    });
+    editor.add_controller(focus);
+}
+
 /// Themed icon names for an entry, most specific first: a folder, a warning for a broken link,
 /// or the icon of the file's content type (the bundled theme has one for the common types and
 /// falls back to a generic document).
@@ -403,6 +676,14 @@ mod tests {
             broken,
             points_to_dir,
         })
+    }
+
+    #[test]
+    fn renaming_selects_the_name_without_its_extension() {
+        assert_eq!(stem_length("photo.final.jpg", false), 11);
+        assert_eq!(stem_length(".bashrc", false), 7);
+        assert_eq!(stem_length("my.folder", true), 9);
+        assert_eq!(stem_length("é.txt", false), 1);
     }
 
     #[test]

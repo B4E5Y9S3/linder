@@ -6,6 +6,7 @@ mod column;
 mod columns_view;
 mod entry_object;
 mod errors;
+mod file_ops;
 mod i18n;
 mod icons;
 mod logging;

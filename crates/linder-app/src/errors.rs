@@ -4,7 +4,7 @@
 //! `CoreError`'s own text is English and for logs; this is the only place errors become
 //! words shown to people. Backend messages (which may contain file names) are never shown.
 
-use linder_core::CoreError;
+use linder_core::{CoreError, NameError};
 
 use crate::i18n::tr;
 
@@ -15,6 +15,7 @@ pub fn message_for_listing(error: &CoreError) -> String {
         CoreError::PermissionDenied => tr("You don't have permission to open this folder."),
         CoreError::NotADirectory => tr("This item is not a folder."),
         CoreError::NoSpace => tr("The disk is full."),
+        CoreError::AlreadyExists => tr("An item with that name is in the way."),
         CoreError::Cancelled => tr("Loading was cancelled."),
         CoreError::Busy => tr("This folder is in use right now."),
         CoreError::Unsupported => {
@@ -30,6 +31,32 @@ pub fn message_for_eject(error: &CoreError) -> String {
         CoreError::Busy => tr("It is still in use. Close the files on it and try again."),
         CoreError::NotFound => tr("It is no longer connected."),
         _ => tr("Something went wrong while ejecting it."),
+    }
+}
+
+/// Why a file operation failed.
+pub fn message_for_operation(error: &CoreError) -> String {
+    match error {
+        CoreError::NotFound => tr("The item or its original folder no longer exists."),
+        CoreError::PermissionDenied => tr("You don't have permission to do this."),
+        CoreError::NotADirectory => tr("A folder was expected here."),
+        CoreError::NoSpace => tr("The disk is full."),
+        CoreError::AlreadyExists => tr("An item with that name already exists."),
+        CoreError::Cancelled => tr("The operation was cancelled."),
+        CoreError::Busy => tr("The item is in use right now."),
+        CoreError::Unsupported => tr("This is not supported for this item."),
+        CoreError::Other(_) => tr("Something went wrong."),
+    }
+}
+
+/// Why a typed name cannot be used.
+pub fn message_for_name(error: NameError) -> String {
+    match error {
+        NameError::Empty => tr("Enter a name."),
+        NameError::Reserved => tr("The names “.” and “..” are reserved."),
+        NameError::Slash => tr("A name can't contain “/”."),
+        NameError::TooLong => tr("This name is too long."),
+        NameError::Taken => tr("This name is already taken."),
     }
 }
 

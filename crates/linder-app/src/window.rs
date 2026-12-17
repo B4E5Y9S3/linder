@@ -8,12 +8,12 @@ use futures::StreamExt;
 use gtk4::glib;
 use gtk4::prelude::*;
 use linder_core::backend::Backend;
-use linder_core::{Entry, Location, Place, Settings, config, paths};
+use linder_core::{Location, Place, Scheme, Settings, paths};
 
 use crate::columns_view::ColumnsView;
 use crate::errors::message_for_eject;
+use crate::file_ops::FileOps;
 use crate::i18n::tr;
-use crate::menu;
 use crate::pathbar::{self, PathBar};
 use crate::sidebar::Sidebar;
 
@@ -42,6 +42,9 @@ pub fn present(app: &gtk4::Application, backend: Rc<dyn Backend>, settings: Rc<R
     header.add_css_class("linder-toolbar");
     header.pack_start(&navigation);
     header.set_title_widget(Some(&title));
+    let empty_trash = gtk4::Button::with_label(&tr("Empty Trash"));
+    empty_trash.set_visible(false);
+    header.pack_end(&empty_trash);
 
     let paned = gtk4::Paned::builder()
         .orientation(gtk4::Orientation::Horizontal)
@@ -76,6 +79,7 @@ pub fn present(app: &gtk4::Application, backend: Rc<dyn Backend>, settings: Rc<R
         );
         let (title_icon, title_label, window) =
             (title_icon.clone(), title_label.clone(), window.clone());
+        let empty_trash = empty_trash.clone();
         move || {
             let Some(view) = weak_view.upgrade() else {
                 return;
@@ -89,6 +93,7 @@ pub fn present(app: &gtk4::Application, backend: Rc<dyn Backend>, settings: Rc<R
             sidebar.set_current(Some(place.root.clone()));
             back.set_sensitive(view.can_go_back());
             forward.set_sensitive(view.can_go_forward());
+            empty_trash.set_visible(place.current_dir().scheme() == Scheme::Trash);
         }
     };
     view.connect_place_changed(update.clone());
@@ -128,8 +133,14 @@ pub fn present(app: &gtk4::Application, backend: Rc<dyn Backend>, settings: Rc<R
         }
     });
 
-    wire_pins(&view, &sidebar, &settings);
+    wire_pins(&sidebar, &settings);
     wire_eject(&backend, &sidebar, &window);
+    let ops = FileOps::new(&backend, &view, &window, &sidebar, &settings);
+    view.connect_action({
+        let ops = ops.clone();
+        move |action| ops.handle(action)
+    });
+    empty_trash.connect_clicked(move |_| ops.empty_trash());
     load_sidebar_contents(&backend, &sidebar, &settings);
 
     // The window owns the view: the closure lives as long as the window does.
@@ -150,39 +161,8 @@ fn toolbar_button(icon: &str, tooltip: &str) -> gtk4::Button {
     button
 }
 
-/// Pinning folders from a column's context menu, and unpinning from the sidebar's.
-fn wire_pins(view: &ColumnsView, sidebar: &Sidebar, settings: &Rc<RefCell<Settings>>) {
-    view.connect_entry_context_menu({
-        let (sidebar, settings) = (sidebar.clone(), settings.clone());
-        move |entry: Entry, widget, x, y| {
-            if !entry.is_dir_like() {
-                return;
-            }
-            let location = entry.location.clone();
-            let pinned = settings.borrow().is_pinned(&location);
-            if !pinned && config::pin_string(&location).is_none() {
-                return;
-            }
-            let label = if pinned {
-                tr("Remove from Sidebar")
-            } else {
-                tr("Add to Sidebar")
-            };
-            let (sidebar, settings) = (sidebar.clone(), settings.clone());
-            menu::show_single_item(&widget, x, y, &label, move || {
-                {
-                    let mut settings = settings.borrow_mut();
-                    if settings.is_pinned(&location) {
-                        settings.remove_pin(&location);
-                    } else {
-                        settings.add_pin(&location);
-                    }
-                }
-                save_settings(&settings.borrow());
-                sidebar.set_pins(settings.borrow().pinned_locations());
-            });
-        }
-    });
+/// Unpinning from the sidebar's context menu. Pinning is in the columns' menu.
+fn wire_pins(sidebar: &Sidebar, settings: &Rc<RefCell<Settings>>) {
     sidebar.connect_unpin({
         let (sidebar, settings) = (sidebar.clone(), settings.clone());
         move |location| {
@@ -193,7 +173,7 @@ fn wire_pins(view: &ColumnsView, sidebar: &Sidebar, settings: &Rc<RefCell<Settin
     });
 }
 
-fn save_settings(settings: &Settings) {
+pub fn save_settings(settings: &Settings) {
     if let Err(error) = settings.save_to(&Settings::default_path()) {
         tracing::warn!(kind = ?error.kind(), "could not save the settings");
     }
