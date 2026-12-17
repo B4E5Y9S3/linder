@@ -5,12 +5,14 @@
 //! returned by this backend must be driven by a glib main loop (the app does that; tests use
 //! `MainContext::block_on`). Dropping a future or stream cancels the underlying GIO operation.
 
+use std::ffi::{OsStr, OsString};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use ::gio::prelude::*;
 use ::gio::{
-    File, FileEnumerator, FileInfo, FileMonitor, FileMonitorEvent, FileMonitorFlags,
-    FileQueryInfoFlags, FileType, IOErrorEnum, glib,
+    AppInfo, AppLaunchContext, File, FileCopyFlags, FileEnumerator, FileInfo, FileMonitor,
+    FileMonitorEvent, FileMonitorFlags, FileQueryInfoFlags, FileType, IOErrorEnum, SubprocessFlags,
+    SubprocessLauncher, glib,
 };
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use futures::{FutureExt, Stream, StreamExt, stream};
@@ -18,8 +20,8 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use super::{
-    EjectFuture, EntryBatchStream, Lister, StatFuture, Volume, VolumeStream, Volumes, WatchEvent,
-    WatchStream, Watcher,
+    AppChoice, Apps, EjectFuture, EntryBatchStream, Lister, LocationFuture, Mutator, Progress,
+    StatFuture, UnitFuture, Volume, VolumeStream, Volumes, WatchEvent, WatchStream, Watcher,
 };
 use crate::entry::{Entry, EntryKind, SymlinkInfo};
 use crate::error::CoreError;
@@ -271,6 +273,7 @@ fn map_error(e: &glib::Error) -> CoreError {
         Some(IOErrorEnum::PermissionDenied) => CoreError::PermissionDenied,
         Some(IOErrorEnum::NotDirectory) => CoreError::NotADirectory,
         Some(IOErrorEnum::NoSpace) => CoreError::NoSpace,
+        Some(IOErrorEnum::Exists) => CoreError::AlreadyExists,
         Some(IOErrorEnum::Cancelled) => CoreError::Cancelled,
         Some(IOErrorEnum::Busy) => CoreError::Busy,
         Some(IOErrorEnum::NotSupported) => CoreError::Unsupported,
@@ -437,6 +440,198 @@ fn volume_snapshot(monitor: &::gio::VolumeMonitor, except: Option<&str>) -> Vec<
         .collect()
 }
 
+/// Logs a failed change (kind only above `debug`) and maps the error.
+fn change_failed(what: &'static str, e: &glib::Error) -> CoreError {
+    let error = map_error(e);
+    tracing::warn!(what, kind = ?error.kind(), "a file operation failed");
+    tracing::debug!(what, detail = %e, "file operation failure detail");
+    error
+}
+
+impl Mutator for GioBackend {
+    fn make_dir(&self, parent: &Location, name: &OsStr) -> LocationFuture {
+        let location = parent.child(name);
+        async move {
+            gio_file(&location)
+                .make_directory_future(glib::Priority::DEFAULT)
+                .await
+                .map_err(|e| change_failed("make folder", &e))?;
+            Ok(location)
+        }
+        .boxed_local()
+    }
+
+    fn rename(&self, item: &Location, name: &OsStr) -> LocationFuture {
+        let item = item.clone();
+        let name = name.to_owned();
+        async move {
+            let parent = item.parent().ok_or(CoreError::Unsupported)?;
+            let target = parent.child(&name);
+            // `move` without `OVERWRITE` refuses to replace anything, and keeps names that
+            // are not UTF-8 intact.
+            let (done, _progress) = gio_file(&item).move_future(
+                &gio_file(&target),
+                FileCopyFlags::NOFOLLOW_SYMLINKS | FileCopyFlags::NO_FALLBACK_FOR_MOVE,
+                glib::Priority::DEFAULT,
+            );
+            done.await.map_err(|e| change_failed("rename", &e))?;
+            Ok(target)
+        }
+        .boxed_local()
+    }
+
+    fn trash(&self, item: &Location) -> UnitFuture {
+        let file = gio_file(item);
+        async move {
+            file.trash_future(glib::Priority::DEFAULT)
+                .await
+                .map_err(|e| change_failed("trash", &e))
+        }
+        .boxed_local()
+    }
+
+    fn delete(&self, item: &Location, progress: Progress) -> UnitFuture {
+        let root = gio_file(item);
+        // The trash deletes a whole item at once and does not let its contents be removed
+        // one by one.
+        let in_trash = item.scheme() == Scheme::Trash;
+        async move {
+            let mut count = 0;
+            // An explicit stack, so that very deep trees cannot overflow the call stack. A
+            // folder is visited twice: first to queue its contents, then to remove it.
+            let mut stack = vec![(root, false)];
+            while let Some((file, emptied)) = stack.pop() {
+                if !emptied && !in_trash && is_real_dir(&file).await? {
+                    let children = children_of(&file).await?;
+                    stack.push((file, true));
+                    stack.extend(children.into_iter().map(|child| (child, false)));
+                    continue;
+                }
+                file.delete_future(glib::Priority::DEFAULT)
+                    .await
+                    .map_err(|e| change_failed("delete", &e))?;
+                count += 1;
+                progress(count);
+            }
+            Ok(())
+        }
+        .boxed_local()
+    }
+
+    fn restore(&self, item: &Location) -> LocationFuture {
+        let file = gio_file(item);
+        async move {
+            let info = file
+                .query_info_future(
+                    "trash::orig-path",
+                    FileQueryInfoFlags::NOFOLLOW_SYMLINKS,
+                    glib::Priority::DEFAULT,
+                )
+                .await
+                .map_err(|e| change_failed("restore", &e))?;
+            let original = info
+                .attribute_byte_string("trash::orig-path")
+                .ok_or(CoreError::Unsupported)?;
+            let original = std::path::PathBuf::from(original.as_str());
+            let (done, _progress) = file.move_future(
+                &File::for_path(&original),
+                FileCopyFlags::NOFOLLOW_SYMLINKS,
+                glib::Priority::DEFAULT,
+            );
+            done.await.map_err(|e| change_failed("restore", &e))?;
+            Ok(Location::local(original))
+        }
+        .boxed_local()
+    }
+}
+
+/// True for a folder itself, false for a link to one.
+async fn is_real_dir(file: &File) -> Result<bool, CoreError> {
+    let info = file
+        .query_info_future(
+            "standard::type",
+            FileQueryInfoFlags::NOFOLLOW_SYMLINKS,
+            glib::Priority::DEFAULT,
+        )
+        .await
+        .map_err(|e| change_failed("delete", &e))?;
+    Ok(info.file_type() == FileType::Directory)
+}
+
+async fn children_of(dir: &File) -> Result<Vec<File>, CoreError> {
+    let enumerator = dir
+        .enumerate_children_future(
+            "standard::name",
+            FileQueryInfoFlags::NOFOLLOW_SYMLINKS,
+            glib::Priority::DEFAULT,
+        )
+        .await
+        .map_err(|e| change_failed("delete", &e))?;
+    let mut children = Vec::new();
+    loop {
+        let infos = enumerator
+            .next_files_future(BATCH_SIZE, glib::Priority::DEFAULT)
+            .await
+            .map_err(|e| change_failed("delete", &e))?;
+        if infos.is_empty() {
+            return Ok(children);
+        }
+        children.extend(infos.iter().map(|info| dir.child(info.name())));
+    }
+}
+
+impl Apps for GioBackend {
+    fn apps_for(&self, content_type: &str) -> Vec<AppChoice> {
+        let default = AppInfo::default_for_type(content_type, false).and_then(|a| a.id());
+        let mut apps: Vec<AppChoice> = AppInfo::all_for_type(content_type)
+            .into_iter()
+            .filter(|app| app.should_show())
+            .filter_map(|app| {
+                Some(AppChoice {
+                    id: app.id()?.to_string(),
+                    name: app.display_name().to_string(),
+                })
+            })
+            .collect();
+        apps.sort_by_key(|app| default.as_deref() != Some(app.id.as_str()));
+        apps
+    }
+
+    fn open(&self, item: &Location, app: Option<&str>) -> UnitFuture {
+        let file = gio_file(item);
+        let app = app.map(str::to_owned);
+        async move {
+            let uri = file.uri();
+            let result = match app {
+                None => {
+                    AppInfo::launch_default_for_uri_future(&uri, None::<&AppLaunchContext>).await
+                }
+                Some(id) => {
+                    let app = AppInfo::all()
+                        .into_iter()
+                        .find(|a| a.id().is_some_and(|found| found == id.as_str()))
+                        .ok_or(CoreError::NotFound)?;
+                    app.launch(std::slice::from_ref(&file), None::<&AppLaunchContext>)
+                }
+            };
+            result.map_err(|e| change_failed("open", &e))
+        }
+        .boxed_local()
+    }
+
+    fn open_terminal(&self, dir: &Location, command: &[OsString]) -> Result<(), CoreError> {
+        let path = dir.local_path().ok_or(CoreError::Unsupported)?;
+        let launcher = SubprocessLauncher::new(SubprocessFlags::NONE);
+        launcher.set_cwd(path);
+        let command: Vec<&OsStr> = command.iter().map(OsString::as_os_str).collect();
+        // GIO reaps the child, so no zombie is left behind.
+        launcher
+            .spawn(&command)
+            .map(drop)
+            .map_err(|e| change_failed("open terminal", &e))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -472,6 +667,44 @@ mod tests {
                         .all(|e| e.location.parent() == Some(trash.clone()))
                 );
             }
+        });
+    }
+
+    /// Needs gvfs and a session bus; skips itself otherwise.
+    #[test]
+    fn a_trashed_file_can_be_put_back_on_disk() {
+        let ctx = ::gio::glib::MainContext::default();
+        let backend = GioBackend::new();
+        // Not under /tmp: GIO has no trash for internal mounts such as tmpfs.
+        let tmp = tempfile::tempdir_in(std::env::var_os("HOME").unwrap()).unwrap();
+        ctx.block_on(async {
+            if backend.stat(&Location::trash()).await.is_err() {
+                eprintln!("skipped: no gvfs trash here");
+                return;
+            }
+            let dir = Location::local(tmp.path());
+            let name = format!("linder-test-{}", std::process::id());
+            let item = dir.child(OsStr::new(&name));
+            std::fs::write(tmp.path().join(&name), b"x").unwrap();
+            backend.trash(&item).await.expect("trash");
+            assert_eq!(backend.stat(&item).await, Err(CoreError::NotFound));
+            let trashed = Location::trash().child(OsStr::new(&name));
+            // gvfsd notices new trash items shortly after they appear.
+            for _ in 0..50 {
+                if backend.stat(&trashed).await.is_ok() {
+                    break;
+                }
+                glib::timeout_future(Duration::from_millis(100)).await;
+            }
+            // A name that is taken again must not be overwritten.
+            std::fs::write(tmp.path().join(&name), b"new").unwrap();
+            assert_eq!(
+                backend.restore(&trashed).await,
+                Err(CoreError::AlreadyExists)
+            );
+            std::fs::remove_file(tmp.path().join(&name)).unwrap();
+            assert_eq!(backend.restore(&trashed).await, Ok(item.clone()));
+            assert_eq!(std::fs::read(tmp.path().join(&name)).unwrap(), b"x");
         });
     }
 

@@ -22,6 +22,9 @@ pub enum CoreError {
     /// A directory was expected but something else was found.
     #[error("not a directory")]
     NotADirectory,
+    /// Something with that name is already there.
+    #[error("already exists")]
+    AlreadyExists,
     /// The device is out of space.
     #[error("no space left on device")]
     NoSpace,
@@ -49,6 +52,8 @@ pub enum ErrorKind {
     PermissionDenied,
     /// See [`CoreError::NotADirectory`].
     NotADirectory,
+    /// See [`CoreError::AlreadyExists`].
+    AlreadyExists,
     /// See [`CoreError::NoSpace`].
     NoSpace,
     /// See [`CoreError::Cancelled`].
@@ -69,6 +74,7 @@ impl CoreError {
             Self::PermissionDenied => ErrorKind::PermissionDenied,
             Self::NotADirectory => ErrorKind::NotADirectory,
             Self::NoSpace => ErrorKind::NoSpace,
+            Self::AlreadyExists => ErrorKind::AlreadyExists,
             Self::Cancelled => ErrorKind::Cancelled,
             Self::Busy => ErrorKind::Busy,
             Self::Unsupported => ErrorKind::Unsupported,
@@ -84,6 +90,7 @@ impl From<std::io::Error> for CoreError {
             Io::NotFound => Self::NotFound,
             Io::PermissionDenied => Self::PermissionDenied,
             Io::NotADirectory => Self::NotADirectory,
+            Io::AlreadyExists => Self::AlreadyExists,
             Io::StorageFull => Self::NoSpace,
             _ => Self::Other(e.to_string()),
         }

@@ -11,12 +11,12 @@ use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use futures::{FutureExt, StreamExt, stream};
 
 use super::{
-    EjectFuture, EntryBatchStream, Lister, StatFuture, Volume, VolumeStream, Volumes, WatchEvent,
-    WatchStream, Watcher,
+    AppChoice, Apps, EjectFuture, EntryBatchStream, Lister, LocationFuture, Mutator, Progress,
+    StatFuture, UnitFuture, Volume, VolumeStream, Volumes, WatchEvent, WatchStream, Watcher,
 };
 use crate::entry::{Entry, EntryKind, SymlinkInfo};
 use crate::error::CoreError;
-use crate::location::Location;
+use crate::location::{Location, Scheme};
 
 /// Entries are delivered in batches of this size, like a real backend would.
 const BATCH_SIZE: usize = 100;
@@ -43,6 +43,8 @@ struct Watch {
 struct State {
     nodes: Nodes,
     watches: Vec<Watch>,
+    /// Trashed items by name: where they came from and their subtree (relative paths).
+    trash: BTreeMap<std::ffi::OsString, (PathBuf, Vec<(PathBuf, Node)>)>,
     volumes: Vec<Volume>,
     volume_watchers: Vec<UnboundedSender<Vec<Volume>>>,
 }
@@ -69,6 +71,7 @@ impl FakeBackend {
             state: Rc::new(RefCell::new(State {
                 nodes,
                 watches: Vec::new(),
+                trash: BTreeMap::new(),
                 volumes: Vec::new(),
                 volume_watchers: Vec::new(),
             })),
@@ -262,6 +265,14 @@ impl Lister for FakeBackend {
     }
 
     fn stat(&self, location: &Location) -> StatFuture {
+        if location.scheme() == Scheme::Trash {
+            let result = self
+                .trash_entries()
+                .into_iter()
+                .find(|e| &e.location == location)
+                .ok_or(CoreError::NotFound);
+            return async move { result }.boxed_local();
+        }
         let result = (|| {
             let path = location.local_path().ok_or(CoreError::NotFound)?;
             let state = self.state.borrow();
@@ -273,6 +284,9 @@ impl Lister for FakeBackend {
 
 impl FakeBackend {
     fn list_all(&self, dir: &Location) -> Result<Vec<Entry>, CoreError> {
+        if dir == &Location::trash() {
+            return Ok(self.trash_entries());
+        }
         let state = self.state.borrow();
         let nodes = &state.nodes;
         let requested = dir.local_path().ok_or(CoreError::NotFound)?;
@@ -328,6 +342,160 @@ impl Volumes for FakeBackend {
             Err(CoreError::NotFound)
         };
         async move { result }.boxed_local()
+    }
+}
+
+fn done<T: 'static>(
+    result: Result<T, CoreError>,
+) -> futures::future::LocalBoxFuture<'static, Result<T, CoreError>> {
+    async move { result }.boxed_local()
+}
+
+impl FakeBackend {
+    fn trash_entries(&self) -> Vec<Entry> {
+        let state = self.state.borrow();
+        state
+            .trash
+            .iter()
+            .map(|(name, (_, nodes))| {
+                let kind = match nodes.first() {
+                    Some((_, Node::Dir { .. })) => EntryKind::Dir,
+                    _ => EntryKind::File,
+                };
+                Entry::new(Location::trash().child(name), kind)
+            })
+            .collect()
+    }
+
+    /// The local path of an existing item.
+    fn existing(&self, item: &Location) -> Result<PathBuf, CoreError> {
+        let path = item.local_path().ok_or(CoreError::Unsupported)?;
+        if self.state.borrow().nodes.contains_key(path) {
+            Ok(path.to_path_buf())
+        } else {
+            Err(CoreError::NotFound)
+        }
+    }
+
+    /// The path of a new child `name` of `parent`, which must not be taken.
+    fn free(&self, parent: &Location, name: &OsStr) -> Result<PathBuf, CoreError> {
+        let path = self.existing(parent)?.join(name);
+        if self.state.borrow().nodes.contains_key(&path) {
+            Err(CoreError::AlreadyExists)
+        } else {
+            Ok(path)
+        }
+    }
+}
+
+impl Mutator for FakeBackend {
+    fn make_dir(&self, parent: &Location, name: &OsStr) -> LocationFuture {
+        done(self.free(parent, name).map(|path| {
+            self.add_dir(&path);
+            Location::local(path)
+        }))
+    }
+
+    fn rename(&self, item: &Location, name: &OsStr) -> LocationFuture {
+        done((|| {
+            let from = self.existing(item)?;
+            let parent = item.parent().ok_or(CoreError::Unsupported)?;
+            let to = self.free(&parent, name)?;
+            FakeBackend::rename(self, &from, &to);
+            Ok(Location::local(to))
+        })())
+    }
+
+    fn trash(&self, item: &Location) -> UnitFuture {
+        done(self.existing(item).map(|path| {
+            let nodes = self
+                .state
+                .borrow()
+                .nodes
+                .iter()
+                .filter(|(p, _)| p.starts_with(&path))
+                .map(|(p, n)| {
+                    let relative = p.strip_prefix(&path).expect("filtered by prefix");
+                    (relative.to_path_buf(), n.clone())
+                })
+                .collect();
+            let base = path.file_name().unwrap_or_default().to_owned();
+            let mut name = base.clone();
+            let mut state = self.state.borrow_mut();
+            for n in 2.. {
+                if !state.trash.contains_key(&name) {
+                    break;
+                }
+                name = base.clone();
+                name.push(format!(".{n}"));
+            }
+            state.trash.insert(name, (path.clone(), nodes));
+            drop(state);
+            self.remove(&path);
+        }))
+    }
+
+    fn delete(&self, item: &Location, progress: Progress) -> UnitFuture {
+        let result = if item.scheme() == Scheme::Trash {
+            item.file_name()
+                .and_then(|name| self.state.borrow_mut().trash.remove(name))
+                .map(|_| ())
+                .ok_or(CoreError::NotFound)
+        } else {
+            self.existing(item).map(|path| self.remove(path))
+        };
+        if result.is_ok() {
+            progress(1);
+        }
+        done(result)
+    }
+
+    fn restore(&self, item: &Location) -> LocationFuture {
+        done((|| {
+            let name = item.file_name().ok_or(CoreError::NotFound)?;
+            let mut state = self.state.borrow_mut();
+            let (original, nodes) = state.trash.get(name).cloned().ok_or(CoreError::NotFound)?;
+            if state.nodes.contains_key(&original) {
+                return Err(CoreError::AlreadyExists);
+            }
+            if !original
+                .parent()
+                .is_some_and(|p| state.nodes.contains_key(p))
+            {
+                return Err(CoreError::NotFound);
+            }
+            state.trash.remove(name);
+            for (relative, node) in nodes {
+                let path = if relative.as_os_str().is_empty() {
+                    original.clone()
+                } else {
+                    original.join(relative)
+                };
+                state.nodes.insert(path, node);
+            }
+            let location = Location::local(&original);
+            notify(&mut state, &original, WatchEvent::Changed(location.clone()));
+            Ok(location)
+        })())
+    }
+}
+
+/// The fake has no applications and starts no programs.
+impl Apps for FakeBackend {
+    fn apps_for(&self, _content_type: &str) -> Vec<AppChoice> {
+        Vec::new()
+    }
+
+    fn open(&self, item: &Location, _app: Option<&str>) -> UnitFuture {
+        done(self.existing(item).and(Err(CoreError::Unsupported)))
+    }
+
+    fn open_terminal(
+        &self,
+        _dir: &Location,
+        _command: &[std::ffi::OsString],
+    ) -> Result<(), CoreError> {
+        Err(CoreError::Unsupported)
     }
 }
 

@@ -120,6 +120,17 @@ impl Listing {
             .collect()
     }
 
+    /// Whether an item other than `except`, hidden or not, has this name.
+    pub fn contains_name(&self, name: &str, except: &Location) -> bool {
+        let inner = self.0.borrow();
+        inner
+            .visible
+            .iter()
+            .map(|e| &**e)
+            .chain(&inner.held_back)
+            .any(|e| e.display_name == name && &e.location != except)
+    }
+
     /// Whether hidden entries are shown.
     pub fn show_hidden(&self) -> bool {
         self.0.borrow().config.show_hidden

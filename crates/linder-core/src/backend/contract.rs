@@ -14,7 +14,7 @@ use std::time::Duration;
 use futures::StreamExt;
 
 use super::fake::FakeBackend;
-use super::{EntryBatchStream, Lister, WatchEvent, WatchStream, Watcher};
+use super::{EntryBatchStream, Lister, Mutator, WatchEvent, WatchStream, Watcher};
 use crate::entry::{Entry, EntryKind};
 use crate::error::CoreError;
 use crate::location::Location;
@@ -24,6 +24,7 @@ use crate::testutil::{block_on, in_context, next_with_timeout, sleep};
 trait World {
     fn lister(&self) -> Box<dyn Lister>;
     fn watcher(&self) -> Box<dyn Watcher>;
+    fn mutator(&self) -> Box<dyn Mutator>;
     fn root(&self) -> Location;
     fn add_dir(&mut self, rel: &Path);
     fn add_file(&mut self, rel: &Path, size: u64);
@@ -61,6 +62,9 @@ impl World for FakeWorld {
         Box::new(self.backend.clone())
     }
     fn watcher(&self) -> Box<dyn Watcher> {
+        Box::new(self.backend.clone())
+    }
+    fn mutator(&self) -> Box<dyn Mutator> {
         Box::new(self.backend.clone())
     }
     fn root(&self) -> Location {
@@ -127,6 +131,9 @@ impl World for DiskWorld {
         Box::new(super::gio::GioBackend::new())
     }
     fn watcher(&self) -> Box<dyn Watcher> {
+        Box::new(super::gio::GioBackend::new())
+    }
+    fn mutator(&self) -> Box<dyn Mutator> {
         Box::new(super::gio::GioBackend::new())
     }
     fn root(&self) -> Location {
@@ -556,4 +563,70 @@ fn fake_backend_passes_the_lister_contract() {
 #[test]
 fn gio_backend_passes_the_lister_contract() {
     run_all(|| Box::new(DiskWorld::new()));
+}
+
+/// New folder, rename and delete, including the cases that must refuse.
+fn mutations(world: &mut dyn World) {
+    let root = world.root();
+    let change = world.mutator();
+    let child = |name: &str| root.child(OsStr::new(name));
+    let lister = world.lister();
+    let exists = |location: &Location| block_on(lister.stat(location)).is_ok();
+
+    let dir = block_on(change.make_dir(&root, OsStr::new("new"))).expect("make_dir");
+    assert!(exists(&dir));
+    assert_eq!(
+        block_on(change.make_dir(&root, OsStr::new("new"))),
+        Err(CoreError::AlreadyExists)
+    );
+
+    world.add_file(Path::new("a"), 1);
+    world.add_file(Path::new("b"), 2);
+    assert_eq!(
+        block_on(change.rename(&child("a"), OsStr::new("b"))),
+        Err(CoreError::AlreadyExists)
+    );
+    let renamed = block_on(change.rename(&child("a"), OsStr::new("c"))).expect("rename");
+    assert!(exists(&renamed) && !exists(&child("a")));
+    assert_eq!(
+        block_on(change.rename(&child("a"), OsStr::new("d"))),
+        Err(CoreError::NotFound)
+    );
+
+    // A link inside a deleted folder is removed; what it points at is not.
+    world.add_file(Path::new("new/deeper/file"), 1);
+    world.add_symlink(Path::new("new/link"), &Path::new("..").join("b"));
+    block_on(change.delete(&dir, std::rc::Rc::new(|_| {}))).expect("delete");
+    assert!(!exists(&dir));
+    assert!(exists(&child("b")));
+}
+
+#[test]
+fn the_fake_backend_changes_files() {
+    mutations(&mut FakeWorld::new());
+}
+
+#[cfg(feature = "backend-gio")]
+#[test]
+fn the_gio_backend_changes_files() {
+    in_context(|| mutations(&mut DiskWorld::new()));
+}
+
+#[test]
+fn the_fake_trash_takes_and_returns_items() {
+    let fake = FakeBackend::new();
+    fake.add_file("/w/dir/file", 3);
+    let dir = Location::local("/w/dir");
+    let trashed = Location::trash().child(OsStr::new("dir"));
+    block_on(fake.trash(&dir)).unwrap();
+    assert_eq!(block_on(fake.stat(&dir)), Err(CoreError::NotFound));
+    assert!(block_on(fake.stat(&trashed)).unwrap().is_dir_like());
+    fake.add_dir("/w/dir");
+    assert_eq!(
+        block_on(fake.restore(&trashed)),
+        Err(CoreError::AlreadyExists)
+    );
+    fake.remove("/w/dir");
+    assert_eq!(block_on(fake.restore(&trashed)), Ok(dir));
+    assert!(block_on(fake.stat(&Location::local("/w/dir/file"))).is_ok());
 }

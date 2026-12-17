@@ -5,6 +5,9 @@
 //! changes") into real I/O. The rest of the code only ever sees these traits and the core's
 //! own types. Every backend must pass the shared contract tests (`contract.rs`).
 
+use std::ffi::{OsStr, OsString};
+use std::rc::Rc;
+
 use futures::future::LocalBoxFuture;
 use futures::stream::LocalBoxStream;
 
@@ -94,7 +97,59 @@ pub trait Volumes {
     fn eject(&self, id: &str) -> EjectFuture;
 }
 
-/// Everything the UI needs from a backend.
-pub trait Backend: Lister + Watcher + Volumes {}
+/// The result of a change that yields the item's new location.
+pub type LocationFuture = LocalBoxFuture<'static, Result<Location, CoreError>>;
 
-impl<T: Lister + Watcher + Volumes + ?Sized> Backend for T {}
+/// The result of a change with nothing to return.
+pub type UnitFuture = LocalBoxFuture<'static, Result<(), CoreError>>;
+
+/// Called with the running count of items removed by [`Mutator::delete`].
+pub type Progress = Rc<dyn Fn(u64)>;
+
+/// Changes files. No method ever overwrites an existing item. Dropping a future cancels the
+/// work that has not happened yet.
+pub trait Mutator {
+    /// Creates the folder `name` inside `parent`.
+    fn make_dir(&self, parent: &Location, name: &OsStr) -> LocationFuture;
+
+    /// Renames an item within its folder.
+    fn rename(&self, item: &Location, name: &OsStr) -> LocationFuture;
+
+    /// Moves an item to the trash. Fails with `Unsupported` where there is no trash.
+    fn trash(&self, item: &Location) -> UnitFuture;
+
+    /// Removes an item for good, including a folder's contents. Links are removed, never
+    /// followed.
+    fn delete(&self, item: &Location, progress: Progress) -> UnitFuture;
+
+    /// Puts an item from the top level of the trash back where it came from and returns that
+    /// location.
+    fn restore(&self, item: &Location) -> LocationFuture;
+}
+
+/// An installed application that can open a kind of file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppChoice {
+    /// Opaque identifier to pass to [`Apps::open`].
+    pub id: String,
+    /// Name to show to people.
+    pub name: String,
+}
+
+/// Other programs.
+pub trait Apps {
+    /// The applications registered for a content type, the default first.
+    fn apps_for(&self, content_type: &str) -> Vec<AppChoice>;
+
+    /// Opens a file with the given application, or with the default one. Fails with
+    /// `Unsupported` when no application can open it.
+    fn open(&self, item: &Location, app: Option<&str>) -> UnitFuture;
+
+    /// Starts `command` (program first) with `dir` as its working directory.
+    fn open_terminal(&self, dir: &Location, command: &[OsString]) -> Result<(), CoreError>;
+}
+
+/// Everything the UI needs from a backend.
+pub trait Backend: Lister + Watcher + Volumes + Mutator + Apps {}
+
+impl<T: Lister + Watcher + Volumes + Mutator + Apps + ?Sized> Backend for T {}
