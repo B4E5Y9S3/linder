@@ -180,3 +180,17 @@ folder column and stretches to fill the width the columns leave free (at least 3
 right edge of the window and in a long chain the columns scroll until it is fully visible. An overlay anchored to the right
 edge was proposed and dropped in favor of this. The picture is never scaled to the pane (it is a 256 px thumbnail): it keeps
 its own size, centered. Only the last column decides whether the preview is shown.
+
+## D-035 · Operations are cancellable jobs that run concurrently · Accepted · 2026-12-17
+An `ops::Operation` is data; `Jobs::start` returns its id and the future that does it. There is no queue, so a rename
+never waits behind a long delete. Revisit in 0.0.6 if copies need ordering.
+
+## D-036 · Terminal choice · Accepted · 2026-12-17
+`$LINDER_TERMINAL`, else `$TERMINAL`, else the first of kitty, foot, alacritty, wezterm, konsole, gnome-terminal, xterm
+on `PATH`; started with the folder as its working directory, which needs no per-terminal flags.
+
+## D-037 · Deleting, naming and menus · Accepted · 2026-12-17
+Delete moves to the trash at once. Shift+Delete (and Delete in the trash) asks, with Cancel as default. New folders are
+`untitled folder`, `untitled folder 2`, ... and start in rename mode. Nothing ever overwrites. Item menu: Open, Open With,
+Rename, Move to Trash, and for folders Open in Terminal and Add to Sidebar. Empty space: New Folder, Open in Terminal.
+Trash: Put Back, Delete Immediately, and an Empty Trash button in the header bar.

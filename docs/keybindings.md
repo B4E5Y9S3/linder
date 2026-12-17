@@ -6,7 +6,12 @@ Finder-inspired, adapted to Linux (D-015, D-025). Rebinding arrives in 0.0.7.
 |---|---|
 | Up / Down | Move the selection in the focused column |
 | Right | Move into the selected folder (selects its first item). Does nothing on a file |
-| Enter | Same as Right for folders (opening files comes in 0.0.5) |
+| Enter | Same as Right for folders; opens a file with its default application |
+| F2 | Rename in place (Enter applies, Escape cancels) |
+| Ctrl+Shift+N | New folder in the deepest open folder |
+| Delete | Move to the Trash (in the Trash: delete immediately, after asking) |
+| Shift+Delete | Delete immediately, after asking |
+| Menu, Shift+F10 | Context menu of the selected item or column |
 | Left | Move focus to the parent column (the child column stays open) |
 | Alt+Left / Alt+Right | Back / forward through the places you visited |
 | Ctrl+H | Show or hide hidden files, in every column |
@@ -16,5 +21,5 @@ Mouse: click a row to select it (a folder opens in a new column to the right); d
 right edge of a column to resize it (160 to 600 px).
 
 Sidebar and path bar: click a sidebar item to show that folder as the first column; click a path-bar segment to
-jump to that folder. Right-click a folder in a column to add it to the sidebar ("Add to Sidebar"), right-click a
+jump to that folder. Right-click an item or empty column space for its menu; double-click opens a file; right-click a
 pinned folder in the sidebar to remove it.

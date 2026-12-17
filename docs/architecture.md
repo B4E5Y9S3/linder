@@ -30,13 +30,14 @@ knows nothing about GIO's file/I-O side (it only uses GTK's own list-model types
 | `location` | `Location` newtype. Holds raw bytes (`OsString`-like) plus a scheme tag (`Local`, `Trash`). Separate lossy `display_name`. Opaque to the UI. |
 | `entry` | `Entry`: location, display name, kind (File / Dir / Symlink{target, broken, points_to_dir} / Special), size, modified, content type, hidden flag, opaque `identity`. |
 | `error` | `CoreError` (`thiserror`): `NotFound`, `PermissionDenied`, `NoSpace`, `Cancelled`, `Other(..)`. Backends map native errors into it. |
-| `backend` | Traits. `Lister` (`list` as a stream of batches, `stat`), `Watcher` (`watch` -> `WatchEvent` stream), `Volumes` (`watch_volumes`, `eject`), `Backend` = `Lister + Watcher + Volumes`; later `Mutator` (mkdir, rename, trash, restore, copy, move with progress), `Apps` (open-with, launch). |
+| `backend` | Traits. `Lister` (`list` as a stream of batches, `stat`), `Watcher` (`watch` -> `WatchEvent` stream), `Volumes` (`watch_volumes`, `eject`), `Backend` = `Lister + Watcher + Volumes`; `Mutator` (mkdir, rename, trash, delete, restore; copy and move in 0.0.6), `Apps` (open-with, launch, terminal). |
 | `backend::gio` | The GIO implementation. Behind Cargo feature `backend-gio` (default). |
 | `backend::fake` | In-memory backend for unit tests and developing UI without a disk. |
 | `listing` | One directory's sorted, filtered view (a cheap single-threaded handle, `Rc<RefCell<..>>`, never borrowed across an `.await`; batches are merged in one pass). Applies sort spec (name; folders first) and hidden filter. Emits ordered `ListingChange` values. `ListingChange` is `#[non_exhaustive]`: 0.0.1 emits `Reset` and `Insert{index,entry}`; `Remove` and `Update` arrive with the watcher in 0.0.2. Also answers type-to-select queries from the sorted order. |
 | `navigation` | Pure state machine: stack of columns, selection per column, symlink-cycle refusal by entry identity; back/forward history arrives in 0.0.3. Also `Place` and `History` (D-027). Owned by the app's `ColumnsView` (D-022). Toolkit-free and unit-tested. |
 | `typeahead` | `TypeAhead`: the type-to-select buffer with an injected clock; pairs with `Listing::find_prefix`. |
-| `ops` | Operations as command objects (`Copy`, `Move`, `Trash`, `Rename`, `NewFolder`, ...). Job queue, progress events, cancellation, conflict policy (replace / skip / keep both, apply to all), per-job errors. Each command can later describe its inverse (undo is not in v1). |
+| `terminal` | Which terminal to start (D-036). |
+| `ops` | Operations as command objects (`Trash`, `Rename`, `NewFolder`, ...; `Copy` and `Move` in 0.0.6). Concurrent jobs (D-035), progress, cancellation, conflict policy (replace / skip / keep both, apply to all), per-job errors. Each command can later describe its inverse (undo is not in v1). |
 | `preview` | `Metadata` (facts about an entry), `PreviewProvider` trait with `ImagePreview` (D-031), `PreviewRegistry`. Reads regular files only. |
 | `thumbs` | Freedesktop thumbnail-spec cache ("large" class), read-through, shared with other file managers. Decoder: `image` crate. |
 | `pool` | `BlockingPool` (implemented by the app), `CancelToken`, `run_blocking` (D-032). |
@@ -48,7 +49,7 @@ knows nothing about GIO's file/I-O side (it only uses GTK's own list-model types
 `application` (GtkApplication, app ID, CLI args) · `window` · `toolbar` (Finder-style
 headerbar) · `sidebar` · `columns_view` (`ColumnsView`: owns `Navigation`, one loading/watching task per column, keyboard handling, preview placeholder) · `column`
 (a `GtkListView` over a `gio::ListStore<EntryObject>`, with a resize handle) · `preview_pane` · `tabs` · `ops_ui`
-· `preview_pane` (the preview column) · `pool` (decoding threads) · `style.css` (loaded by `style.rs`) · `icons` (bundled theme) · `sidebar` · `pathbar` · `menu` · `shortcuts` · `i18n` · `logging` (subscriber setup).
+· `preview_pane` (the preview column) · `pool` (decoding threads) · `style.css` (loaded by `style.rs`) · `icons` (bundled theme) · `sidebar` · `pathbar` · `menu` · `file_ops` (runs operations, menus, dialogs) · `shortcuts` · `i18n` · `logging` (subscriber setup).
 
 The app also supplies the core with a **blocking-task pool** (trait object) for image
 decoding and similar. The core never spawns threads.
