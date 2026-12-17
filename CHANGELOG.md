@@ -5,6 +5,14 @@ Versioning: Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.0.5] - 2026-12-17
+
+### Features
+
+- **core:** Add file operations as cancellable jobs, with the mutator and apps backends
+- **app:** Add inline rename, New Folder, Open and Open With, Open in Terminal, Trash with Put Back and
+  Empty Trash, and context menus
+
 ### Bug fixes
 
 - **app:** Show the preview as the rightmost column filling the remaining width, like the Finder
