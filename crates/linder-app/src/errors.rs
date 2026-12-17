@@ -45,7 +45,8 @@ pub fn message_for_operation(error: &CoreError) -> String {
         CoreError::Cancelled => tr("The operation was cancelled."),
         CoreError::Busy => tr("The item is in use right now."),
         CoreError::Unsupported => tr("This is not supported for this item."),
-        CoreError::Other(_) => tr("Something went wrong."),
+        // The system's own words say more than a generic sentence; shown, never logged here.
+        CoreError::Other(message) => message.clone(),
     }
 }
 

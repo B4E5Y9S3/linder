@@ -545,6 +545,81 @@ impl Mutator for GioBackend {
     }
 }
 
+async fn default_app_for(file: &File) -> Option<String> {
+    let info = file
+        .query_info_future(
+            "standard::content-type",
+            FileQueryInfoFlags::NONE,
+            glib::Priority::DEFAULT,
+        )
+        .await
+        .ok()?;
+    let app = AppInfo::default_for_type(&info.content_type()?, false)?;
+    app.id().map(|id| id.to_string())
+}
+
+/// The desktop entry of an application, if it asks to run in a terminal.
+fn terminal_entry(id: &str) -> Option<glib::KeyFile> {
+    let entry = glib::KeyFile::new();
+    entry
+        .load_from_data_dirs(
+            std::path::Path::new("applications").join(id),
+            glib::KeyFileFlags::NONE,
+        )
+        .ok()?;
+    entry
+        .boolean("Desktop Entry", "Terminal")
+        .unwrap_or(false)
+        .then_some(entry)
+}
+
+/// The arguments of an `Exec` line for one file. Field codes for files become the path, the
+/// others are dropped; a line with no file code gets the path appended.
+fn exec_arguments(exec: &str, path: &std::path::Path) -> Option<Vec<OsString>> {
+    let words = glib::shell_parse_argv(exec).ok()?;
+    let mut arguments = Vec::new();
+    let mut has_file = false;
+    for word in words {
+        let text = word.to_string_lossy();
+        match &*text {
+            "%f" | "%F" | "%u" | "%U" => {
+                arguments.push(path.as_os_str().to_owned());
+                has_file = true;
+            }
+            "%i" | "%c" | "%k" => {}
+            _ => arguments.push(OsString::from(text.replace("%%", "%"))),
+        }
+    }
+    if !has_file {
+        arguments.push(path.as_os_str().to_owned());
+    }
+    Some(arguments)
+}
+
+fn run_in_terminal(
+    entry: &glib::KeyFile,
+    path: &std::path::Path,
+    terminal: Option<&[OsString]>,
+) -> Result<(), CoreError> {
+    let terminal = terminal.ok_or_else(|| {
+        CoreError::Other("No terminal was found. Set LINDER_TERMINAL.".to_owned())
+    })?;
+    let exec = entry
+        .string("Desktop Entry", "Exec")
+        .map_err(|e| change_failed("open", &e))?;
+    let program = exec_arguments(&exec, path).ok_or(CoreError::Unsupported)?;
+    let command = crate::terminal::run_in(terminal, program);
+    let launcher = SubprocessLauncher::new(SubprocessFlags::NONE);
+    if let Some(folder) = path.parent() {
+        launcher.set_cwd(folder);
+    }
+    let command: Vec<&OsStr> = command.iter().map(OsString::as_os_str).collect();
+    launcher
+        .spawn(&command)
+        .map(drop)
+        .map_err(|e| change_failed("open", &e))
+}
+
 /// True for a folder itself, false for a link to one.
 async fn is_real_dir(file: &File) -> Result<bool, CoreError> {
     let info = file
@@ -597,13 +672,46 @@ impl Apps for GioBackend {
         apps
     }
 
-    fn open(&self, item: &Location, app: Option<&str>) -> UnitFuture {
+    fn all_apps(&self) -> Vec<AppChoice> {
+        let mut apps: Vec<AppChoice> = AppInfo::all()
+            .into_iter()
+            .filter(|app| app.should_show() && (app.supports_files() || app.supports_uris()))
+            .filter_map(|app| {
+                Some(AppChoice {
+                    id: app.id()?.to_string(),
+                    name: app.display_name().to_string(),
+                })
+            })
+            .collect();
+        apps.sort_by_key(|app| app.name.to_lowercase());
+        apps
+    }
+
+    fn open(
+        &self,
+        item: &Location,
+        app: Option<&str>,
+        terminal: Option<&[OsString]>,
+    ) -> UnitFuture {
         let file = gio_file(item);
+        let path = item.local_path().map(std::path::Path::to_path_buf);
         let app = app.map(str::to_owned);
+        let terminal = terminal.map(<[OsString]>::to_vec);
         async move {
-            let uri = file.uri();
+            let id = match app.clone() {
+                Some(id) => Some(id),
+                None => default_app_for(&file).await,
+            };
+            // GIO only knows a fixed list of terminals, so terminal applications are
+            // started here, in the one the person uses.
+            if let Some(path) = &path
+                && let Some(entry) = id.as_deref().and_then(terminal_entry)
+            {
+                return run_in_terminal(&entry, path, terminal.as_deref());
+            }
             let result = match app {
                 None => {
+                    let uri = file.uri();
                     AppInfo::launch_default_for_uri_future(&uri, None::<&AppLaunchContext>).await
                 }
                 Some(id) => {
@@ -706,6 +814,19 @@ mod tests {
             assert_eq!(backend.restore(&trashed).await, Ok(item.clone()));
             assert_eq!(std::fs::read(tmp.path().join(&name)).unwrap(), b"x");
         });
+    }
+
+    #[test]
+    fn exec_lines_get_the_file_in_the_right_place() {
+        let path = std::path::Path::new("/d/a b.txt");
+        assert_eq!(
+            exec_arguments("nvim %F", path).unwrap(),
+            ["nvim", "/d/a b.txt"]
+        );
+        assert_eq!(
+            exec_arguments("\"my editor\" --title %c -x", path).unwrap(),
+            ["my editor", "--title", "-x", "/d/a b.txt"]
+        );
     }
 
     #[test]

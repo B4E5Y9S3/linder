@@ -5,6 +5,15 @@ Versioning: Semantic Versioning.
 
 ## [Unreleased]
 
+### Features
+
+- **app:** Add "Open With ▸ Other…", a searchable list of every installed application
+
+### Bug Fixes
+
+- **core:** Open terminal applications (Neovim, Helix) in the chosen terminal
+- **app:** Open submenus beside the menu, and show the system's reason when an operation fails
+
 ## [0.0.5] - 2026-12-17
 
 ### Features

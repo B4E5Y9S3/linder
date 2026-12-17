@@ -12,6 +12,7 @@ use linder_core::{
     CoreError, Entry, Jobs, Location, Operation, Outcome, Scheme, Settings, config, terminal,
 };
 
+use crate::app_chooser;
 use crate::columns_view::{Action, ColumnsView, WeakColumnsView, is_trashed_item};
 use crate::errors::message_for_operation;
 use crate::i18n::tr;
@@ -205,7 +206,11 @@ impl FileOps {
     }
 
     fn open(&self, entry: &Entry, app: Option<String>) {
-        let opening = self.0.backend.open(&entry.location, app.as_deref());
+        let terminal = terminal::command(|name| std::env::var_os(name));
+        let opening = self
+            .0
+            .backend
+            .open(&entry.location, app.as_deref(), terminal.as_deref());
         let ops = self.clone();
         glib::spawn_future_local(async move {
             if let Err(error) = opening.await {
@@ -218,6 +223,16 @@ impl FileOps {
                 ops.alert(tr("The item couldn’t be opened."), detail);
             }
         });
+    }
+
+    fn choose_app(&self, entry: Entry) {
+        let ops = self.clone();
+        app_chooser::show(
+            self.0.window.upgrade().as_ref(),
+            &entry.display_name.clone(),
+            self.0.backend.all_apps(),
+            move |id| ops.open(&entry, Some(id)),
+        );
     }
 
     fn open_terminal(&self, dir: &Location) {
@@ -264,22 +279,23 @@ impl FileOps {
                 }
             }
         }));
-        if !entry.is_dir_like()
-            && let Some(kind) = &entry.content_type
-        {
-            let apps: Vec<Item> = self
-                .0
-                .backend
-                .apps_for(kind)
+        if !entry.is_dir_like() {
+            let mut apps: Vec<Item> = entry
+                .content_type
+                .as_deref()
+                .map(|kind| self.0.backend.apps_for(kind))
+                .unwrap_or_default()
                 .into_iter()
                 .map(|app| {
                     let entry = entry.clone();
                     self.item(app.name, move |ops| ops.open(&entry, Some(app.id.clone())))
                 })
                 .collect();
-            if !apps.is_empty() {
-                items.push(Item::Submenu(tr("Open With"), apps));
-            }
+            apps.push(self.item(tr("Other…"), {
+                let entry = entry.clone();
+                move |ops| ops.choose_app(entry.clone())
+            }));
+            items.push(Item::Submenu(tr("Open With"), apps));
         }
         items.push(self.item(tr("Rename"), {
             let location = location.clone();

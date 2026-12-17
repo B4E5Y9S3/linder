@@ -37,6 +37,26 @@ pub fn command(env: impl Fn(&str) -> Option<OsString>) -> Option<Vec<OsString>> 
         .map(|name| vec![OsString::from(name)])
 }
 
+/// The command that runs `program` inside the terminal `command`. Terminals disagree on how
+/// the program is introduced; unknown ones get the widespread `-e`.
+pub fn run_in(command: &[OsString], program: Vec<OsString>) -> Vec<OsString> {
+    let name = command
+        .first()
+        .and_then(|first| Path::new(first).file_name())
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    let separator: &[&str] = match name {
+        "kitty" | "foot" => &[],
+        "wezterm" => &["start", "--"],
+        "gnome-terminal" => &["--"],
+        _ => &["-e"],
+    };
+    let mut full = command.to_vec();
+    full.extend(separator.iter().map(OsString::from));
+    full.extend(program);
+    full
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -49,6 +69,14 @@ mod tests {
             _ => None,
         };
         assert_eq!(command(env), Some(vec!["foot".into(), "--server".into()]));
+    }
+
+    #[test]
+    fn programs_are_introduced_the_way_each_terminal_expects() {
+        let run = |terminal: &str| run_in(&[terminal.into()], vec!["nvim".into(), "a b".into()]);
+        assert_eq!(run("/usr/bin/kitty"), ["/usr/bin/kitty", "nvim", "a b"]);
+        assert_eq!(run("alacritty"), ["alacritty", "-e", "nvim", "a b"]);
+        assert_eq!(run("wezterm"), ["wezterm", "start", "--", "nvim", "a b"]);
     }
 
     #[test]

@@ -486,7 +486,16 @@ impl Apps for FakeBackend {
         Vec::new()
     }
 
-    fn open(&self, item: &Location, _app: Option<&str>) -> UnitFuture {
+    fn all_apps(&self) -> Vec<AppChoice> {
+        Vec::new()
+    }
+
+    fn open(
+        &self,
+        item: &Location,
+        _app: Option<&str>,
+        _terminal: Option<&[std::ffi::OsString]>,
+    ) -> UnitFuture {
         done(self.existing(item).and(Err(CoreError::Unsupported)))
     }
 

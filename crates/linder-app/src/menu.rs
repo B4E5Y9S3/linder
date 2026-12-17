@@ -23,7 +23,8 @@ pub fn show(parent: &gtk4::Widget, x: f64, y: f64, items: Vec<Item>) {
     let actions = gio::SimpleActionGroup::new();
     let mut next = 0;
     let model = build(items, &actions, &mut next);
-    let popover = gtk4::PopoverMenu::from_model(Some(&model));
+    // `NESTED` opens submenus beside their item, instead of sliding the menu over to them.
+    let popover = gtk4::PopoverMenu::from_model_full(&model, gtk4::PopoverMenuFlags::NESTED);
     popover.insert_action_group("menu", Some(&actions));
     popover.set_has_arrow(false);
     popover.set_halign(gtk4::Align::Start);

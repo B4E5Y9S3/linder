@@ -194,3 +194,8 @@ Delete moves to the trash at once. Shift+Delete (and Delete in the trash) asks, 
 `untitled folder`, `untitled folder 2`, ... and start in rename mode. Nothing ever overwrites. Item menu: Open, Open With,
 Rename, Move to Trash, and for folders Open in Terminal and Add to Sidebar. Empty space: New Folder, Open in Terminal.
 Trash: Put Back, Delete Immediately, and an Empty Trash button in the header bar.
+
+## D-038 · Terminal applications and error text · Accepted · 2026-12-17
+For a `Terminal=true` application, Linder expands its `Exec` line and runs it in the terminal of D-036
+(`-e` for unknown terminals), in the file's folder. For errors with no specific message, the dialog shows
+the system's own text, which was previously hidden; it is still not logged above `debug`.
