@@ -211,3 +211,20 @@ dialog stops the job. Symlinks are copied as symlinks, special files are reporte
 ## D-041 · Progress panel · Accepted · 2026-12-18
 A header-bar button, shown for jobs that run longer than 0.4 s or fail, lists copies, moves and deletions with a bar and Cancel; failed
 jobs stay until dismissed, with Retry for the failed items only.
+
+## D-042 · No per-folder view state · Accepted · 2026-12-18
+Considered and scrapped: it would mean reading and writing a state file whenever a folder is opened or changed, columns that change
+width and order as you move around, and a hidden reason for it all. Sort and width are global settings instead.
+
+## D-043 · Who writes which file · Accepted · 2026-12-18
+`settings.toml` is edited by the user and never written by Linder. `state.toml` (state directory) is written by Linder: sidebar pins,
+the window size, later the session. It is written when pins change and when a window closes, not on every change.
+The pins in an old `settings.toml` are copied once; that file is left alone.
+
+## D-044 · Validation and live reload · Accepted · 2026-12-18
+Each setting is checked on its own and falls back to its default, with an issue shown in a banner and the log. Unknown keys are
+reported and ignored. Every setting applies live, about 300 ms after the file is saved, and only values that changed are applied.
+A syntax error means all defaults at startup but, during a live reload, the last good settings.
+
+## D-045 · View options are for the session · Accepted · 2026-12-18
+Sort By, Descending, Folders First and Show Hidden in the header apply to the window until it closes. `settings.toml` holds the defaults.
