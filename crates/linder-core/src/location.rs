@@ -50,6 +50,11 @@ impl Location {
         self.scheme
     }
 
+    /// True when `ancestor` is this location or a folder above it.
+    pub fn is_inside(&self, ancestor: &Location) -> bool {
+        self.scheme == ancestor.scheme && self.path.starts_with(&ancestor.path)
+    }
+
     /// The location of the child called `name` (raw bytes, not necessarily UTF-8).
     pub fn child(&self, name: &OsStr) -> Location {
         Location {

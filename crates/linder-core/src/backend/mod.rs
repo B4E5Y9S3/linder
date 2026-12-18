@@ -103,6 +103,9 @@ pub type LocationFuture = LocalBoxFuture<'static, Result<Location, CoreError>>;
 /// The result of a change with nothing to return.
 pub type UnitFuture = LocalBoxFuture<'static, Result<(), CoreError>>;
 
+/// Called with the number of bytes written since the last call.
+pub type ByteProgress = Rc<dyn Fn(u64)>;
+
 /// Called with the running count of items removed by [`Mutator::delete`].
 pub type Progress = Rc<dyn Fn(u64)>;
 
@@ -121,6 +124,26 @@ pub trait Mutator {
     /// Removes an item for good, including a folder's contents. Links are removed, never
     /// followed.
     fn delete(&self, item: &Location, progress: Progress) -> UnitFuture;
+
+    /// Copies one file or link to `dst`, or creates the folder `dst` if `src` is a folder
+    /// (without its contents). Links are copied as links. With `overwrite` an existing file or
+    /// link is replaced, otherwise `AlreadyExists` is returned. Permissions and times are kept.
+    /// Special files fail with `Unsupported`.
+    fn copy_item(
+        &self,
+        src: &Location,
+        dst: &Location,
+        overwrite: bool,
+        bytes: ByteProgress,
+    ) -> UnitFuture;
+
+    /// Moves an item in one step. Fails with `Unsupported` when that is not possible, for
+    /// example between filesystems; nothing has changed then. An existing folder at `dst` is
+    /// never replaced or merged.
+    fn move_item(&self, src: &Location, dst: &Location, overwrite: bool) -> UnitFuture;
+
+    /// Gives the folder `dst` the permissions and times of `src`, once its contents are in.
+    fn copy_folder_attributes(&self, src: &Location, dst: &Location) -> UnitFuture;
 
     /// Puts an item from the top level of the trash back where it came from and returns that
     /// location.

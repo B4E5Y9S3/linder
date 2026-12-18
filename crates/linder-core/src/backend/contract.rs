@@ -5,26 +5,31 @@
 //! "a place with files in it" (a real temp directory for GIO, an in-memory tree for the fake).
 //! Adding a backend means implementing `World` for it and calling [`run_all`].
 
+use std::collections::BTreeMap;
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::Duration;
 
-use futures::StreamExt;
+use futures::{FutureExt, StreamExt};
 
 use super::fake::FakeBackend;
-use super::{EntryBatchStream, Lister, Mutator, WatchEvent, WatchStream, Watcher};
+use super::{Backend, EntryBatchStream, Lister, Mutator, WatchEvent, WatchStream, Watcher};
 use crate::entry::{Entry, EntryKind};
 use crate::error::CoreError;
 use crate::location::Location;
+use crate::ops::{Hooks, Jobs, Operation, Outcome};
 use crate::testutil::{block_on, in_context, next_with_timeout, sleep};
+use crate::transfer::{Choice, Decision, Failure, Item, Mode, Resolver};
 
 /// A place with files in it, plus the backend that can list it.
 trait World {
     fn lister(&self) -> Box<dyn Lister>;
     fn watcher(&self) -> Box<dyn Watcher>;
     fn mutator(&self) -> Box<dyn Mutator>;
+    fn backend(&self) -> Rc<dyn Backend>;
     fn root(&self) -> Location;
     fn add_dir(&mut self, rel: &Path);
     fn add_file(&mut self, rel: &Path, size: u64);
@@ -66,6 +71,9 @@ impl World for FakeWorld {
     }
     fn mutator(&self) -> Box<dyn Mutator> {
         Box::new(self.backend.clone())
+    }
+    fn backend(&self) -> Rc<dyn Backend> {
+        Rc::new(self.backend.clone())
     }
     fn root(&self) -> Location {
         self.backend.add_dir("/world");
@@ -135,6 +143,9 @@ impl World for DiskWorld {
     }
     fn mutator(&self) -> Box<dyn Mutator> {
         Box::new(super::gio::GioBackend::new())
+    }
+    fn backend(&self) -> Rc<dyn Backend> {
+        Rc::new(super::gio::GioBackend::new())
     }
     fn root(&self) -> Location {
         Location::local(self.tmp.path())
@@ -629,4 +640,322 @@ fn the_fake_trash_takes_and_returns_items() {
     fake.remove("/w/dir");
     assert_eq!(block_on(fake.restore(&trashed)), Ok(dir));
     assert!(block_on(fake.stat(&Location::local("/w/dir/file"))).is_ok());
+}
+
+// ---------------------------------------------------------------------------------------------
+// Copy and move
+// ---------------------------------------------------------------------------------------------
+
+/// Everything below `dir`, by relative path: `dir`, `file:SIZE` or `link:TARGET`.
+fn snapshot(lister: &dyn Lister, dir: &Location) -> BTreeMap<String, String> {
+    fn walk(lister: &dyn Lister, dir: &Location, prefix: &str, out: &mut BTreeMap<String, String>) {
+        let mut batches = lister.list(dir);
+        while let Some(batch) = block_on(batches.next()) {
+            for entry in batch.expect("list") {
+                let path = format!("{prefix}{}", entry.display_name);
+                match &entry.kind {
+                    EntryKind::Dir => {
+                        out.insert(path.clone(), "dir".into());
+                        walk(lister, &entry.location, &format!("{path}/"), out);
+                    }
+                    EntryKind::Symlink(info) => {
+                        let target = info.target.as_ref().expect("target").display();
+                        out.insert(path, format!("link:{target}"));
+                    }
+                    _ => {
+                        out.insert(path, format!("file:{}", entry.size.unwrap_or(0)));
+                    }
+                }
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    walk(lister, dir, "", &mut out);
+    out
+}
+
+fn run_transfer(
+    world: &dyn World,
+    mode: Mode,
+    items: Vec<Item>,
+    resolver: Option<Resolver>,
+) -> Result<Outcome, CoreError> {
+    let hooks = Hooks {
+        resolver,
+        ..Hooks::default()
+    };
+    let (_, job) =
+        Jobs::default().start_with(world.backend(), Operation::Transfer { mode, items }, hooks);
+    block_on(job)
+}
+
+fn always(choice: Choice) -> Resolver {
+    Rc::new(move |_| {
+        std::future::ready(Decision {
+            choice,
+            apply_to_all: false,
+        })
+        .boxed_local()
+    })
+}
+
+fn into(world: &dyn World, names: &[&str], dest: &str) -> Vec<Item> {
+    let root = world.root();
+    names
+        .iter()
+        .map(|n| Item {
+            src: root.child(OsStr::new(n)),
+            dest_dir: root.child(OsStr::new(dest)),
+        })
+        .collect()
+}
+
+fn transfers(world: &mut dyn World) {
+    world.add_file(Path::new("src/a/x"), 10);
+    world.add_file(Path::new("src/a/y"), 20);
+    world.add_file(Path::new("src/a/sub/z"), 5);
+    world.add_symlink(Path::new("src/a/sub/link"), Path::new("../x"));
+    world.add_file(Path::new("src/odd name é 'q'"), 7);
+    world.add_dir(Path::new("dst"));
+    let lister = world.lister();
+    let root = world.root();
+    let at = |rel: &str| root.child(OsStr::new(rel));
+
+    // Copy a tree: links stay links, nothing is lost, the source stays.
+    let before = snapshot(&*lister, &at("src"));
+    let items = [("src/a", "dst"), ("src/odd name é 'q'", "dst")]
+        .map(|(src, dest)| Item {
+            src: at(src),
+            dest_dir: at(dest),
+        })
+        .to_vec();
+    assert_eq!(
+        run_transfer(world, Mode::Copy, items.clone(), None),
+        Ok(Outcome::Done)
+    );
+    let copied = snapshot(&*lister, &at("dst"));
+    assert_eq!(copied["a/sub/link"], "link:../x");
+    assert_eq!(copied["a/y"], "file:20");
+    assert_eq!(copied["odd name é 'q'"], "file:7");
+    assert_eq!(snapshot(&*lister, &at("src")), before);
+
+    // The same again: skipping changes nothing, keeping both adds copies, folders merge.
+    assert_eq!(
+        run_transfer(world, Mode::Copy, items.clone(), None),
+        Ok(Outcome::Done)
+    );
+    assert_eq!(snapshot(&*lister, &at("dst")), copied);
+    run_transfer(
+        world,
+        Mode::Copy,
+        items.clone(),
+        Some(always(Choice::KeepBoth)),
+    )
+    .unwrap();
+    let both = snapshot(&*lister, &at("dst"));
+    assert_eq!(both["a/x copy"], "file:10");
+    assert_eq!(both["odd name é 'q' copy"], "file:7");
+    assert!(!both.contains_key("a copy"));
+
+    // Replace takes the new contents; a folder is not replaced by a file.
+    world.add_file(Path::new("src/a/x"), 99);
+    run_transfer(
+        world,
+        Mode::Copy,
+        items.clone(),
+        Some(always(Choice::Replace)),
+    )
+    .unwrap();
+    assert_eq!(snapshot(&*lister, &at("dst"))["a/x"], "file:99");
+
+    // Cancelling in the dialog stops the job.
+    assert_eq!(
+        run_transfer(world, Mode::Copy, items, Some(always(Choice::Cancel))),
+        Err(CoreError::Cancelled)
+    );
+
+    // Copying into the folder it is in makes `copy`, `copy 2`.
+    let same = |name: &str| Item {
+        src: at(name),
+        dest_dir: at("dst"),
+    };
+    run_transfer(world, Mode::Copy, vec![same("dst/a")], None).unwrap();
+    run_transfer(world, Mode::Copy, vec![same("dst/a")], None).unwrap();
+    let names = snapshot(&*lister, &at("dst"));
+    assert!(names.contains_key("a copy") && names.contains_key("a copy 2"));
+
+    // A folder cannot go into itself.
+    let bad = Item {
+        src: at("src/a"),
+        dest_dir: at("src/a/sub"),
+    };
+    assert_eq!(
+        run_transfer(world, Mode::Copy, vec![bad], None),
+        Err(CoreError::IntoItself)
+    );
+
+    // Move: gone from the source, there at the destination. Skipped items stay behind.
+    world.add_dir(Path::new("moved"));
+    let source = snapshot(&*lister, &at("src/a"));
+    run_transfer(world, Mode::Move, into(world, &["src/a"], "moved"), None).unwrap();
+    assert!(!snapshot(&*lister, &at("src")).contains_key("a"));
+    assert_eq!(snapshot(&*lister, &at("moved/a")).len(), source.len());
+    world.add_file(Path::new("src/keep/f"), 1);
+    world.add_file(Path::new("moved/keep/f"), 2);
+    world.add_file(Path::new("src/keep/g"), 1);
+    run_transfer(
+        world,
+        Mode::Move,
+        into(world, &["src/keep"], "moved"),
+        Some(always(Choice::Skip)),
+    )
+    .unwrap();
+    assert_eq!(
+        snapshot(&*lister, &at("src/keep"))
+            .keys()
+            .collect::<Vec<_>>(),
+        ["f"]
+    );
+    assert_eq!(snapshot(&*lister, &at("moved/keep"))["g"], "file:1");
+    assert_eq!(snapshot(&*lister, &at("moved/keep"))["f"], "file:2");
+
+    // Moving where the item already is does nothing.
+    let before = snapshot(&*lister, &root);
+    run_transfer(world, Mode::Move, vec![same("dst/a")], None).unwrap();
+    assert_eq!(snapshot(&*lister, &root), before);
+
+    // A missing source is reported, and the others still go through.
+    world.add_dir(Path::new("fine"));
+    let items = vec![
+        Item {
+            src: at("src/missing"),
+            dest_dir: at("fine"),
+        },
+        Item {
+            src: at("src/odd name é 'q'"),
+            dest_dir: at("fine"),
+        },
+    ];
+    let Ok(Outcome::Incomplete(failures)) = run_transfer(world, Mode::Copy, items, None) else {
+        panic!("expected an incomplete job");
+    };
+    assert_eq!(failures.len(), 1);
+    assert_eq!(
+        failures[0],
+        Failure {
+            item: at("src/missing"),
+            dest_dir: Some(at("fine")),
+            error: CoreError::NotFound
+        }
+    );
+    assert!(snapshot(&*lister, &at("fine")).contains_key("odd name é 'q'"));
+}
+
+#[test]
+fn the_fake_backend_copies_and_moves() {
+    transfers(&mut FakeWorld::new());
+}
+
+#[cfg(feature = "backend-gio")]
+#[test]
+fn the_gio_backend_copies_and_moves() {
+    in_context(|| transfers(&mut DiskWorld::new()));
+}
+
+#[test]
+fn moving_between_filesystems_copies_then_deletes() {
+    let fake = FakeBackend::new();
+    fake.add_device("/usb");
+    fake.add_file("/home/d/a", 4);
+    fake.add_file("/home/d/b", 6);
+    fake.add_dir("/usb");
+    let items = ["/home/d/a", "/home/d"]
+        .map(|src| Item {
+            src: Location::local(src),
+            dest_dir: Location::local("/usb"),
+        })
+        .to_vec();
+    let (_, job) = Jobs::default().start(
+        Rc::new(fake.clone()),
+        Operation::Transfer {
+            mode: Mode::Move,
+            items,
+        },
+    );
+    assert_eq!(block_on(job), Ok(Outcome::Done));
+    let tree = snapshot(&fake, &Location::local("/usb"));
+    assert_eq!(tree["d/b"], "file:6");
+    assert!(snapshot(&fake, &Location::local("/home")).is_empty());
+}
+
+#[test]
+fn cancelling_a_copy_removes_the_half_written_file() {
+    let fake = FakeBackend::new();
+    fake.add_file("/s/big", 1 << 20);
+    fake.add_dir("/d");
+    fake.stall_copies();
+    let items = vec![Item {
+        src: Location::local("/s/big"),
+        dest_dir: Location::local("/d"),
+    }];
+    let jobs = Jobs::default();
+    let (id, job) = jobs.start(
+        Rc::new(fake.clone()),
+        Operation::Transfer {
+            mode: Mode::Copy,
+            items,
+        },
+    );
+    let result = block_on(async {
+        futures::join!(job, async {
+            sleep(Duration::from_millis(20)).await;
+            assert!(fake.stat(&Location::local("/d/big")).await.is_ok());
+            jobs.cancel(id);
+        })
+        .0
+    });
+    assert_eq!(result, Err(CoreError::Cancelled));
+    assert_eq!(
+        block_on(fake.stat(&Location::local("/d/big"))),
+        Err(CoreError::NotFound)
+    );
+    assert!(block_on(fake.stat(&Location::local("/s/big"))).is_ok());
+}
+
+/// A real copy of a large sparse file, cancelled while it runs.
+#[cfg(feature = "backend-gio")]
+#[test]
+fn cancelling_a_real_copy_leaves_nothing_behind() {
+    in_context(|| {
+        let world = DiskWorld::new();
+        let big = world.path(Path::new("big"));
+        let file = std::fs::File::create(&big).unwrap();
+        file.set_len(2 << 30).unwrap();
+        std::fs::create_dir(world.path(Path::new("out"))).unwrap();
+        let items = vec![Item {
+            src: world.root().child(OsStr::new("big")),
+            dest_dir: world.root().child(OsStr::new("out")),
+        }];
+        let jobs = Jobs::default();
+        let (id, job) = jobs.start(
+            world.backend(),
+            Operation::Transfer {
+                mode: Mode::Copy,
+                items,
+            },
+        );
+        let result = block_on(async {
+            futures::join!(job, async {
+                sleep(Duration::from_millis(15)).await;
+                jobs.cancel(id);
+            })
+            .0
+        });
+        eprintln!("cancel test result: {result:?}");
+        // It may have been quick enough to finish; if not, nothing may be left.
+        if result == Err(CoreError::Cancelled) {
+            assert!(!world.path(Path::new("out/big")).exists());
+        }
+        assert!(big.exists());
+    });
 }

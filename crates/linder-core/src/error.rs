@@ -22,6 +22,9 @@ pub enum CoreError {
     /// A directory was expected but something else was found.
     #[error("not a directory")]
     NotADirectory,
+    /// A folder cannot be copied or moved into itself.
+    #[error("into itself")]
+    IntoItself,
     /// Something with that name is already there.
     #[error("already exists")]
     AlreadyExists,
@@ -52,6 +55,8 @@ pub enum ErrorKind {
     PermissionDenied,
     /// See [`CoreError::NotADirectory`].
     NotADirectory,
+    /// See [`CoreError::IntoItself`].
+    IntoItself,
     /// See [`CoreError::AlreadyExists`].
     AlreadyExists,
     /// See [`CoreError::NoSpace`].
@@ -75,6 +80,7 @@ impl CoreError {
             Self::NotADirectory => ErrorKind::NotADirectory,
             Self::NoSpace => ErrorKind::NoSpace,
             Self::AlreadyExists => ErrorKind::AlreadyExists,
+            Self::IntoItself => ErrorKind::IntoItself,
             Self::Cancelled => ErrorKind::Cancelled,
             Self::Busy => ErrorKind::Busy,
             Self::Unsupported => ErrorKind::Unsupported,

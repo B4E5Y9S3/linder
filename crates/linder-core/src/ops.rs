@@ -1,19 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! File operations as command objects, run as cancellable jobs (D-035).
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::future::Future;
 use std::rc::Rc;
 
-use futures::StreamExt;
 use futures::future::{AbortHandle, abortable};
+use futures::{FutureExt, StreamExt};
 
-use crate::backend::{Backend, Progress};
+use crate::backend::Backend;
 use crate::error::CoreError;
 use crate::location::Location;
 use crate::telemetry::next_op_id;
+use crate::transfer::{
+    self, Choice, Decision, Failure, Item, Mode, Observer, Resolver, TransferProgress,
+};
 
 /// One thing to do to the filesystem.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,14 +25,16 @@ pub enum Operation {
     NewFolder { parent: Location, base: String },
     /// Rename an item within its folder.
     Rename { item: Location, name: OsString },
-    /// Move an item to the trash.
-    Trash { item: Location },
-    /// Remove an item for good.
-    Delete { item: Location },
-    /// Put a trashed item back.
-    Restore { item: Location },
+    /// Move items to the trash.
+    Trash { items: Vec<Location> },
+    /// Remove items for good.
+    Delete { items: Vec<Location> },
+    /// Put trashed items back.
+    Restore { items: Vec<Location> },
     /// Remove everything in the trash.
     EmptyTrash,
+    /// Copy or move items into folders (D-039).
+    Transfer { mode: Mode, items: Vec<Item> },
 }
 
 /// What a finished operation produced.
@@ -39,6 +44,25 @@ pub enum Outcome {
     Done,
     /// The item now found at this location (created, renamed or restored).
     At(Location),
+    /// Done, except for these items.
+    Incomplete(Vec<Failure>),
+}
+
+/// What a job needs from the outside world.
+#[derive(Clone, Default)]
+pub struct Hooks {
+    /// Called with how far the job has come.
+    pub observer: Option<Observer>,
+    /// Asked what to do when a copy or move finds something at the destination. Without it,
+    /// such items are skipped.
+    pub resolver: Option<Resolver>,
+}
+
+struct Context {
+    observer: Observer,
+    resolver: Resolver,
+    /// A file that is half written, to delete if the job is cancelled.
+    partial: Rc<RefCell<Option<Location>>>,
 }
 
 impl Operation {
@@ -51,6 +75,12 @@ impl Operation {
             Self::Delete { .. } => "delete",
             Self::Restore { .. } => "restore",
             Self::EmptyTrash => "empty trash",
+            Self::Transfer {
+                mode: Mode::Copy, ..
+            } => "copy",
+            Self::Transfer {
+                mode: Mode::Move, ..
+            } => "move",
         }
     }
 
@@ -61,9 +91,9 @@ impl Operation {
             return None;
         };
         match self {
-            Self::NewFolder { .. } | Self::Restore { .. } => {
-                Some(Self::Trash { item: now.clone() })
-            }
+            Self::NewFolder { .. } | Self::Restore { .. } => Some(Self::Trash {
+                items: vec![now.clone()],
+            }),
             Self::Rename { item, .. } => Some(Self::Rename {
                 item: now.clone(),
                 name: item.file_name()?.to_owned(),
@@ -72,11 +102,38 @@ impl Operation {
         }
     }
 
-    async fn perform(
-        self,
-        backend: &dyn Backend,
-        progress: Progress,
-    ) -> Result<Outcome, CoreError> {
+    /// The same operation, for only the items that failed.
+    pub fn retry(&self, failures: &[Failure]) -> Option<Operation> {
+        let items = || failures.iter().map(|f| f.item.clone()).collect();
+        Some(match self {
+            Self::Trash { .. } => Self::Trash { items: items() },
+            Self::Delete { .. } => Self::Delete { items: items() },
+            Self::Restore { .. } => Self::Restore { items: items() },
+            Self::EmptyTrash => Self::EmptyTrash,
+            Self::Transfer { mode, .. } => Self::Transfer {
+                mode: *mode,
+                items: failures
+                    .iter()
+                    .filter_map(|f| {
+                        Some(Item {
+                            src: f.item.clone(),
+                            dest_dir: f.dest_dir.clone()?,
+                        })
+                    })
+                    .collect(),
+            },
+            _ => return None,
+        })
+    }
+
+    async fn perform(self, backend: &dyn Backend, context: &Context) -> Result<Outcome, CoreError> {
+        let report = |done: u64, total: u64| {
+            (context.observer)(&TransferProgress {
+                items_done: done,
+                items_total: total,
+                ..TransferProgress::default()
+            });
+        };
         match self {
             Self::NewFolder { parent, base } => {
                 let mut n = 1;
@@ -93,30 +150,111 @@ impl Operation {
                 }
             }
             Self::Rename { item, name } => backend.rename(&item, &name).await.map(Outcome::At),
-            Self::Trash { item } => backend.trash(&item).await.map(|()| Outcome::Done),
-            Self::Delete { item } => backend
-                .delete(&item, progress)
+            Self::Trash { items } => each(&items, &report, |item| backend.trash(item)).await,
+            Self::Delete { items } => {
+                let total = items.len() as u64;
+                let mut failures = Vec::new();
+                for (removed, item) in items.iter().enumerate() {
+                    let before = removed as u64;
+                    let progress = Rc::new({
+                        let observer = context.observer.clone();
+                        move |n| {
+                            observer(&TransferProgress {
+                                items_done: before + n,
+                                items_total: total,
+                                ..TransferProgress::default()
+                            });
+                        }
+                    });
+                    if let Err(error) = backend.delete(item, progress).await {
+                        failures.push(Failure {
+                            item: item.clone(),
+                            dest_dir: None,
+                            error,
+                        });
+                    }
+                }
+                finish(items.len(), failures)
+            }
+            Self::Restore { items } if items.len() == 1 => {
+                backend.restore(&items[0]).await.map(Outcome::At)
+            }
+            Self::Restore { items } => {
+                each(&items, &report, |item| {
+                    backend.restore(item).map(|r| r.map(drop)).boxed_local()
+                })
                 .await
-                .map(|()| Outcome::Done),
-            Self::Restore { item } => backend.restore(&item).await.map(Outcome::At),
+            }
             Self::EmptyTrash => {
                 let mut batches = backend.list(&Location::trash());
                 let mut items = Vec::new();
                 while let Some(batch) = batches.next().await {
                     items.extend(batch?.into_iter().map(|e| e.location));
                 }
-                // One stubborn item must not keep the rest; the first failure is reported.
-                let mut result = Ok(Outcome::Done);
+                // One stubborn item must not keep the rest.
+                let mut failures = Vec::new();
                 for (done, item) in items.iter().enumerate() {
                     if let Err(error) = backend.delete(item, Rc::new(|_| {})).await {
-                        result = result.and(Err(error));
+                        failures.push(Failure {
+                            item: item.clone(),
+                            dest_dir: None,
+                            error,
+                        });
                     }
-                    progress(done as u64 + 1);
+                    report(done as u64 + 1, items.len() as u64);
                 }
-                result
+                finish(items.len(), failures)
+            }
+            Self::Transfer { mode, items } => {
+                let failures = transfer::run(
+                    backend,
+                    mode,
+                    items,
+                    context.resolver.clone(),
+                    context.observer.clone(),
+                    context.partial.clone(),
+                )
+                .await?;
+                Ok(if failures.is_empty() {
+                    Outcome::Done
+                } else {
+                    Outcome::Incomplete(failures)
+                })
             }
         }
     }
+}
+
+/// A single failed item is an error of its own; several are an incomplete job.
+fn finish(count: usize, mut failures: Vec<Failure>) -> Result<Outcome, CoreError> {
+    match (count, failures.pop()) {
+        (_, None) => Ok(Outcome::Done),
+        (1, Some(failure)) => Err(failure.error),
+        (_, Some(last)) => {
+            failures.push(last);
+            Ok(Outcome::Incomplete(failures))
+        }
+    }
+}
+
+/// Runs `step` for each item, collecting failures.
+async fn each(
+    items: &[Location],
+    report: &impl Fn(u64, u64),
+    step: impl Fn(&Location) -> crate::backend::UnitFuture,
+) -> Result<Outcome, CoreError> {
+    let mut failures = Vec::new();
+    for (done, item) in items.iter().enumerate() {
+        if let Err(error) = step(item).await {
+            failures.push(Failure {
+                item: item.clone(),
+                dest_dir: None,
+                error,
+            });
+        }
+        report(done as u64 + 1, items.len() as u64);
+    }
+    finish(items.len(), failures)
 }
 
 /// The running operations. Cloning gives another handle to the same set.
@@ -125,9 +263,10 @@ pub struct Jobs {
     running: Rc<RefCell<HashMap<u64, AbortHandle>>>,
 }
 
+type JobFuture = std::pin::Pin<Box<dyn Future<Output = Result<Outcome, CoreError>>>>;
+
 impl Jobs {
-    /// Prepares a job. The returned future does the work and must be driven by the caller;
-    /// it ends with `Cancelled` if [`Jobs::cancel`] is called with the returned id.
+    /// [`Jobs::start_with`] without anyone watching or answering questions.
     pub fn start(
         &self,
         backend: Rc<dyn Backend>,
@@ -136,31 +275,77 @@ impl Jobs {
         u64,
         impl Future<Output = Result<Outcome, CoreError>> + use<>,
     ) {
+        self.start_with(backend, operation, Hooks::default())
+    }
+
+    /// Prepares a job. The returned future does the work and must be driven by the caller;
+    /// it ends with `Cancelled` if [`Jobs::cancel`] is called with the returned id, after
+    /// removing a file that was half written.
+    pub fn start_with(
+        &self,
+        backend: Rc<dyn Backend>,
+        operation: Operation,
+        hooks: Hooks,
+    ) -> (
+        u64,
+        impl Future<Output = Result<Outcome, CoreError>> + use<>,
+    ) {
         let id = next_op_id();
         let what = operation.label();
         tracing::debug!(op = id, ?operation, "operation requested");
-        let count = Rc::new(Cell::new(0));
-        let progress: Progress = Rc::new({
-            let count = count.clone();
-            move |done| count.set(done)
+        let latest = Rc::new(RefCell::new(TransferProgress::default()));
+        let observer: Observer = {
+            let (latest, outer) = (latest.clone(), hooks.observer);
+            Rc::new(move |progress| {
+                *latest.borrow_mut() = progress.clone();
+                if let Some(outer) = &outer {
+                    outer(progress);
+                }
+            })
+        };
+        let resolver: Resolver = hooks.resolver.unwrap_or_else(|| {
+            Rc::new(|_| {
+                std::future::ready(Decision {
+                    choice: Choice::Skip,
+                    apply_to_all: true,
+                })
+                .boxed_local()
+            })
         });
-        let (work, handle) = abortable(async move { operation.perform(&*backend, progress).await });
+        let partial = Rc::new(RefCell::new(None));
+        let context = Context {
+            observer,
+            resolver,
+            partial: partial.clone(),
+        };
+        let work_backend = backend.clone();
+        let (work, handle) =
+            abortable(async move { operation.perform(&*work_backend, &context).await });
         self.running.borrow_mut().insert(id, handle);
         let running = self.running.clone();
-        let future = async move {
+        let future: JobFuture = Box::pin(async move {
             tracing::info!(op = id, what, "operation started");
-            let result = work.await.unwrap_or(Err(CoreError::Cancelled));
+            let result = match work.await {
+                Ok(result) => result,
+                Err(_aborted) => {
+                    let half_written = partial.borrow_mut().take();
+                    if let Some(half_written) = half_written {
+                        let _ = backend.delete(&half_written, Rc::new(|_| {})).await;
+                    }
+                    Err(CoreError::Cancelled)
+                }
+            };
             running.borrow_mut().remove(&id);
             let error = result.as_ref().err().map(CoreError::kind);
             tracing::info!(
                 op = id,
                 what,
-                items = count.get(),
+                items = latest.borrow().items_done,
                 ?error,
                 "operation finished"
             );
             result
-        };
+        });
         (id, future)
     }
 
@@ -265,7 +450,10 @@ mod tests {
         let jobs = Jobs::default();
         for name in ["/w/a", "/w/b"] {
             let item = Location::local(name);
-            let (_, job) = jobs.start(Rc::new(fake.clone()), Operation::Trash { item });
+            let (_, job) = jobs.start(
+                Rc::new(fake.clone()),
+                Operation::Trash { items: vec![item] },
+            );
             block_on(job).unwrap();
         }
         let (_, job) = jobs.start(Rc::new(fake.clone()), Operation::EmptyTrash);

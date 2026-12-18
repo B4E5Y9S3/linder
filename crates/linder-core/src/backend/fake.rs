@@ -11,8 +11,9 @@ use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use futures::{FutureExt, StreamExt, stream};
 
 use super::{
-    AppChoice, Apps, EjectFuture, EntryBatchStream, Lister, LocationFuture, Mutator, Progress,
-    StatFuture, UnitFuture, Volume, VolumeStream, Volumes, WatchEvent, WatchStream, Watcher,
+    AppChoice, Apps, ByteProgress, EjectFuture, EntryBatchStream, Lister, LocationFuture, Mutator,
+    Progress, StatFuture, UnitFuture, Volume, VolumeStream, Volumes, WatchEvent, WatchStream,
+    Watcher,
 };
 use crate::entry::{Entry, EntryKind, SymlinkInfo};
 use crate::error::CoreError;
@@ -47,6 +48,10 @@ struct State {
     trash: BTreeMap<std::ffi::OsString, (PathBuf, Vec<(PathBuf, Node)>)>,
     volumes: Vec<Volume>,
     volume_watchers: Vec<UnboundedSender<Vec<Volume>>>,
+    /// Folders that are the root of their own filesystem. Moves between filesystems fail.
+    devices: Vec<PathBuf>,
+    /// Copies of files stop half way, forever.
+    stall_copies: bool,
 }
 
 /// An in-memory filesystem. Cloning gives another handle to the same tree. Changes made through
@@ -74,6 +79,8 @@ impl FakeBackend {
                 trash: BTreeMap::new(),
                 volumes: Vec::new(),
                 volume_watchers: Vec::new(),
+                devices: Vec::new(),
+                stall_copies: false,
             })),
         }
     }
@@ -101,6 +108,20 @@ impl FakeBackend {
     /// Adds a special file (FIFO, socket, device).
     pub fn add_special(&self, path: impl AsRef<Path>) {
         self.insert(path.as_ref(), Node::Special);
+    }
+
+    /// Makes `root` and everything below it a separate filesystem.
+    pub fn add_device(&self, root: impl AsRef<Path>) {
+        self.state
+            .borrow_mut()
+            .devices
+            .push(root.as_ref().to_path_buf());
+    }
+
+    /// From now on a copy of a file creates the destination and then never finishes, as if
+    /// the disk were very slow.
+    pub fn stall_copies(&self) {
+        self.state.borrow_mut().stall_copies = true;
     }
 
     /// Adds a mounted volume and tells everyone watching the volume list.
@@ -448,6 +469,92 @@ impl Mutator for FakeBackend {
             progress(1);
         }
         done(result)
+    }
+
+    fn copy_item(
+        &self,
+        src: &Location,
+        dst: &Location,
+        overwrite: bool,
+        bytes: ByteProgress,
+    ) -> UnitFuture {
+        let outcome = (|| {
+            let from = self.existing(src)?;
+            let to = dst
+                .local_path()
+                .ok_or(CoreError::Unsupported)?
+                .to_path_buf();
+            let mut state = self.state.borrow_mut();
+            let node = state.nodes.get(&from).cloned().ok_or(CoreError::NotFound)?;
+            if !to.parent().is_some_and(|p| state.nodes.contains_key(p)) {
+                return Err(CoreError::NotFound);
+            }
+            match state.nodes.get(&to) {
+                Some(Node::Dir { .. }) => return Err(CoreError::AlreadyExists),
+                Some(_) if !overwrite => return Err(CoreError::AlreadyExists),
+                _ => {}
+            }
+            let copy = match node {
+                Node::Special => return Err(CoreError::Unsupported),
+                Node::Dir { .. } => Node::Dir { denied: false },
+                other => other,
+            };
+            let size = match &copy {
+                Node::File { size } => *size,
+                _ => 0,
+            };
+            state.nodes.insert(to.clone(), copy);
+            notify(&mut state, &to, WatchEvent::Changed(dst.clone()));
+            Ok((size, state.stall_copies && size > 0))
+        })();
+        async move {
+            let (size, stall) = outcome?;
+            if stall {
+                futures::future::pending::<()>().await;
+            }
+            bytes(size);
+            Ok(())
+        }
+        .boxed_local()
+    }
+
+    fn move_item(&self, src: &Location, dst: &Location, overwrite: bool) -> UnitFuture {
+        done((|| {
+            let from = self.existing(src)?;
+            let to = dst
+                .local_path()
+                .ok_or(CoreError::Unsupported)?
+                .to_path_buf();
+            let state = self.state.borrow();
+            let device = |path: &Path| {
+                state
+                    .devices
+                    .iter()
+                    .filter(|root| path.starts_with(root))
+                    .max_by_key(|root| root.components().count())
+                    .cloned()
+            };
+            if device(&from) != device(&to) {
+                return Err(CoreError::Unsupported);
+            }
+            if !to.parent().is_some_and(|p| state.nodes.contains_key(p)) {
+                return Err(CoreError::NotFound);
+            }
+            let taken = state.nodes.get(&to).cloned();
+            drop(state);
+            match taken {
+                Some(Node::Dir { .. }) => return Err(CoreError::Unsupported),
+                Some(_) if !overwrite => return Err(CoreError::AlreadyExists),
+                Some(_) => self.remove(&to),
+                None => {}
+            }
+            FakeBackend::rename(self, &from, &to);
+            Ok(())
+        })())
+    }
+
+    fn copy_folder_attributes(&self, _src: &Location, _dst: &Location) -> UnitFuture {
+        done(Ok(()))
     }
 
     fn restore(&self, item: &Location) -> LocationFuture {

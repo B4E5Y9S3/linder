@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 pub mod backend;
+pub mod clipboard;
 pub mod config;
 pub mod entry;
 pub mod error;
@@ -20,6 +21,7 @@ pub mod preview;
 pub mod telemetry;
 pub mod terminal;
 pub mod thumbs;
+pub mod transfer;
 pub mod typeahead;
 
 #[cfg(test)]
@@ -31,7 +33,7 @@ pub use error::{CoreError, ErrorKind};
 pub use listing::{Listing, ListingChange, ListingConfig};
 pub use location::{Location, Scheme};
 pub use navigation::{History, NavChange, NavColumn, Navigation, Place};
-pub use ops::{Jobs, NameError, Operation, Outcome, validate_name};
+pub use ops::{Hooks, Jobs, NameError, Operation, Outcome, validate_name};
 pub use pool::{BlockingPool, CancelToken, run_blocking};
 pub use preview::{
     ImagePreview, Metadata, PreviewContext, PreviewImage, PreviewProvider, PreviewRegistry,

@@ -20,8 +20,9 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use super::{
-    AppChoice, Apps, EjectFuture, EntryBatchStream, Lister, LocationFuture, Mutator, Progress,
-    StatFuture, UnitFuture, Volume, VolumeStream, Volumes, WatchEvent, WatchStream, Watcher,
+    AppChoice, Apps, ByteProgress, EjectFuture, EntryBatchStream, Lister, LocationFuture, Mutator,
+    Progress, StatFuture, UnitFuture, Volume, VolumeStream, Volumes, WatchEvent, WatchStream,
+    Watcher,
 };
 use crate::entry::{Entry, EntryKind, SymlinkInfo};
 use crate::error::CoreError;
@@ -276,7 +277,9 @@ fn map_error(e: &glib::Error) -> CoreError {
         Some(IOErrorEnum::Exists) => CoreError::AlreadyExists,
         Some(IOErrorEnum::Cancelled) => CoreError::Cancelled,
         Some(IOErrorEnum::Busy) => CoreError::Busy,
-        Some(IOErrorEnum::NotSupported) => CoreError::Unsupported,
+        Some(IOErrorEnum::NotSupported | IOErrorEnum::WouldRecurse | IOErrorEnum::WouldMerge) => {
+            CoreError::Unsupported
+        }
         _ => CoreError::Other(e.message().to_string()),
     }
 }
@@ -514,6 +517,66 @@ impl Mutator for GioBackend {
                 progress(count);
             }
             Ok(())
+        }
+        .boxed_local()
+    }
+
+    fn copy_item(
+        &self,
+        src: &Location,
+        dst: &Location,
+        overwrite: bool,
+        bytes: ByteProgress,
+    ) -> UnitFuture {
+        let (from, to) = (gio_file(src), gio_file(dst));
+        async move {
+            if is_real_dir(&from).await? {
+                return to
+                    .make_directory_future(glib::Priority::DEFAULT)
+                    .await
+                    .map_err(|e| change_failed("copy", &e));
+            }
+            let mut flags = FileCopyFlags::NOFOLLOW_SYMLINKS | FileCopyFlags::ALL_METADATA;
+            if overwrite {
+                flags |= FileCopyFlags::OVERWRITE;
+            }
+            let (copy, progress) = from.copy_future(&to, flags, glib::Priority::DEFAULT);
+            let (mut copy, mut progress) = (copy.fuse(), progress.fuse());
+            let mut written = 0;
+            loop {
+                futures::select! {
+                    result = copy => return result.map_err(|e| change_failed("copy", &e)),
+                    update = progress.next() => {
+                        if let Some((now, _total)) = update {
+                            let now = u64::try_from(now).unwrap_or(0);
+                            bytes(now.saturating_sub(written));
+                            written = now;
+                        }
+                    }
+                }
+            }
+        }
+        .boxed_local()
+    }
+
+    fn move_item(&self, src: &Location, dst: &Location, overwrite: bool) -> UnitFuture {
+        let (from, to) = (gio_file(src), gio_file(dst));
+        async move {
+            let mut flags = FileCopyFlags::NOFOLLOW_SYMLINKS | FileCopyFlags::NO_FALLBACK_FOR_MOVE;
+            if overwrite {
+                flags |= FileCopyFlags::OVERWRITE;
+            }
+            let (done, _progress) = from.move_future(&to, flags, glib::Priority::DEFAULT);
+            done.await.map_err(|e| change_failed("move", &e))
+        }
+        .boxed_local()
+    }
+
+    fn copy_folder_attributes(&self, src: &Location, dst: &Location) -> UnitFuture {
+        let (from, to) = (gio_file(src), gio_file(dst));
+        async move {
+            from.copy_attributes(&to, FileCopyFlags::ALL_METADATA, ::gio::Cancellable::NONE)
+                .map_err(|e| change_failed("copy attributes", &e))
         }
         .boxed_local()
     }
