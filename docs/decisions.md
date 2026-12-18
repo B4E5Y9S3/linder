@@ -199,3 +199,15 @@ Trash: Put Back, Delete Immediately, and an Empty Trash button in the header bar
 For a `Terminal=true` application, Linder expands its `Exec` line and runs it in the terminal of D-036
 (`-e` for unknown terminals), in the file's folder. For errors with no specific message, the dialog shows
 the system's own text, which was previously hidden; it is still not logged above `debug`.
+
+## D-039 · How copy and move work · Accepted · 2026-12-18
+`transfer::run` scans first (for totals), then handles each item in turn. Folders merge, files and links conflict. A move tries a
+rename, then copy and delete. Failures are collected per item and reported together; only a full disk or a Cancel in a conflict
+dialog stops the job. Symlinks are copied as symlinks, special files are reported as unsupported.
+
+## D-040 · Clipboard formats · Accepted · 2026-12-18
+`x-special/gnome-copied-files` (`copy` or `cut`, then URIs), `text/uri-list`, and `application/x-kde-cutselection`. Reading prefers the first.
+
+## D-041 · Progress panel · Accepted · 2026-12-18
+A header-bar button, shown for jobs that run longer than 0.4 s or fail, lists copies, moves and deletions with a bar and Cancel; failed
+jobs stay until dismissed, with Retry for the failed items only.

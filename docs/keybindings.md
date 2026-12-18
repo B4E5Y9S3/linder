@@ -9,6 +9,9 @@ Finder-inspired, adapted to Linux (D-015, D-025). Rebinding arrives in 0.0.7.
 | Enter | Same as Right for folders; opens a file with its default application |
 | F2 | Rename in place (Enter applies, Escape cancels) |
 | Ctrl+Shift+N | New folder in the deepest open folder |
+| Ctrl+C / Ctrl+X / Ctrl+V | Copy, cut, paste (into the deepest open folder) |
+| Ctrl+D | Duplicate |
+| Shift+click, Ctrl+click, Shift+arrows, Ctrl+A | Select several items in a column |
 | Delete | Move to the Trash (in the Trash: delete immediately, after asking) |
 | Shift+Delete | Delete immediately, after asking |
 | Menu, Shift+F10 | Context menu of the selected item or column |
