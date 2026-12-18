@@ -5,6 +5,13 @@ Versioning: Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.0.6] - 2026-12-18
+
+### Features
+
+- **core:** Add copy and move with conflicts, progress and cancel, and the clipboard formats
+- **app:** Add multi-selection, Copy, Cut, Paste and Duplicate, the progress panel and the conflict dialog
+
 ### Features
 
 - **app:** Add "Open With ▸ Other…", a searchable list of every installed application
