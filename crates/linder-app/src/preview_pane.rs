@@ -144,6 +144,26 @@ impl PreviewPane {
         self.inner.shown.borrow_mut().take();
     }
 
+    /// Shows that several items are selected, and how much the files among them add up to.
+    pub fn show_summary(&self, count: usize, bytes: u64) {
+        let inner = &self.inner;
+        inner.cancel_loading();
+        inner.shown.borrow_mut().take();
+        inner.picture_slot.set_visible(false);
+        inner.picture.set_paintable(gdk::Paintable::NONE);
+        inner.icon.set_visible(true);
+        inner.icon.set_icon_name(Some("view-list-symbolic"));
+        inner.note.set_visible(false);
+        inner.name.set_text(&format!("{count} {}", tr("items")));
+        inner.kind.set_text(&tr("Selected"));
+        while let Some(row) = inner.facts.first_child() {
+            inner.facts.remove(&row);
+        }
+        if bytes > 0 {
+            inner.add_fact(0, &tr("Size"), glib::format_size(bytes).as_ref());
+        }
+    }
+
     /// Shows `entry`: its facts right away, and its picture as soon as it has been decoded.
     pub fn show(&self, entry: &Entry) {
         let inner = &self.inner;
@@ -292,7 +312,7 @@ fn kind_line(metadata: &Metadata) -> String {
 }
 
 /// A modification time as local, locale-formatted text.
-fn format_time(time: std::time::SystemTime) -> Option<String> {
+pub(crate) fn format_time(time: std::time::SystemTime) -> Option<String> {
     let seconds = time.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
     let date = glib::DateTime::from_unix_local(i64::try_from(seconds).ok()?).ok()?;
     date.format("%x %X").ok().map(|text| text.to_string())

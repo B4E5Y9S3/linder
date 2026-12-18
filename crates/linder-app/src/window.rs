@@ -140,7 +140,11 @@ pub fn present(app: &gtk4::Application, backend: Rc<dyn Backend>, settings: Rc<R
         let ops = ops.clone();
         move |action| ops.handle(action)
     });
-    empty_trash.connect_clicked(move |_| ops.empty_trash());
+    header.pack_end(ops.jobs_button());
+    empty_trash.connect_clicked({
+        let ops = ops.clone();
+        move |_| ops.empty_trash()
+    });
     load_sidebar_contents(&backend, &sidebar, &settings);
 
     // The window owns the view: the closure lives as long as the window does.

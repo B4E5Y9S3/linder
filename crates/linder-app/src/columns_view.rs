@@ -36,12 +36,19 @@ pub enum Action {
         item: Location,
         name: String,
     },
-    Trash(Entry),
-    Delete(Entry),
+    Trash(Vec<Entry>),
+    Delete(Vec<Entry>),
     NewFolder(Location),
-    /// Show a context menu for `entry` (or for empty space in `dir`) at `(x, y)` in `widget`.
+    Copy(Vec<Entry>),
+    Cut(Vec<Entry>),
+    /// Paste the clipboard into this folder.
+    Paste(Location),
+    /// Copy next to the originals.
+    Duplicate(Vec<Entry>),
+    /// Show a context menu at `(x, y)` in `widget`: for these entries (the selection, or the
+    /// one that was clicked), or for empty space in `dir` when there are none.
     Menu {
-        entry: Option<Entry>,
+        entries: Vec<Entry>,
         dir: Location,
         widget: gtk4::Widget,
         x: f64,
@@ -363,10 +370,15 @@ impl Inner {
         if self.suppress.get() {
             return;
         }
-        let (column, entry) = {
+        let (column, selection) = {
             let slots = self.slots.borrow();
             let Some(slot) = slots.get(index) else { return };
-            (slot.column.clone(), slot.column.selected_entry())
+            (slot.column.clone(), slot.column.selected_entries())
+        };
+        // Several selected items open nothing, like no selection at all.
+        let entry = match selection.as_slice() {
+            [only] => Some(only.clone()),
+            _ => None,
         };
         column.clear_notice();
 
@@ -384,7 +396,7 @@ impl Inner {
                 _ => tracing::warn!("ignoring a navigation change this version does not know"),
             }
         }
-        self.update_preview(index, entry.as_ref());
+        self.update_preview(index, entry.as_ref(), &selection);
         self.notify_place_changed();
     }
 
@@ -414,7 +426,7 @@ impl Inner {
 
         // Updating the list model can move or briefly drop the selection. Remember what was
         // selected, apply quietly, put the selection back, and only then tell navigation.
-        let before = column.selected_location();
+        let before = column.selected_locations();
         let had_focus = column.has_focus();
         self.suppress.set(true);
         column.apply(changes, &listing);
@@ -422,11 +434,8 @@ impl Inner {
         if had_focus && !column.has_focus() {
             column.focus();
         }
-        if let Some(location) = &before
-            && column.selected_location().as_ref() != Some(location)
-            && let Some(position) = column.position_of(location)
-        {
-            column.select_silently(position);
+        if column.selected_locations() != before {
+            column.select_locations_silently(&before);
         }
         // Rebuilding a remembered place: select the folder that leads to the next column. Until
         // that folder has been listed there is no selection yet, and telling navigation about
@@ -467,18 +476,33 @@ impl Inner {
     /// not depend on a row that may be recycled.
     fn menu(&self, index: usize, entry: Option<Entry>, widget: &gtk4::Widget, x: f64, y: f64) {
         let dir = self.nav.borrow().column(index).map(|c| c.dir().clone());
+        // A click inside the selection is about all of it, a click outside about that item.
+        let selected = self.selected_all(index);
+        let entries = match entry {
+            Some(entry) if selected.iter().any(|e| e.location == entry.location) => selected,
+            Some(entry) => vec![entry],
+            None => Vec::new(),
+        };
         let point = gtk4::graphene::Point::new(x as f32, y as f32);
         if let Some(dir) = dir
             && let Some(point) = widget.compute_point(&self.scrolled, &point)
         {
             self.act(Action::Menu {
-                entry,
+                entries,
                 dir,
                 widget: self.scrolled.clone().upcast(),
                 x: f64::from(point.x()),
                 y: f64::from(point.y()),
             });
         }
+    }
+
+    fn selected_all(&self, index: usize) -> Vec<Entry> {
+        self.slots
+            .borrow()
+            .get(index)
+            .map(|s| s.column.selected_entries())
+            .unwrap_or_default()
     }
 
     fn selected_in(&self, index: usize) -> Option<Entry> {
@@ -551,24 +575,43 @@ impl Inner {
 
     /// Delete moves to the trash; Shift+Delete, or Delete inside the trash, removes for good.
     fn delete_selected(&self, permanently: bool) {
-        let Some(entry) = self.selected_in(self.active.get()) else {
+        let mut entries = self.selected_all(self.active.get());
+        if entries.is_empty() {
             return;
-        };
-        if entry.location.scheme() == Scheme::Trash {
-            if is_trashed_item(&entry.location) {
-                self.act(Action::Delete(entry));
+        }
+        if entries[0].location.scheme() == Scheme::Trash {
+            entries.retain(|e| is_trashed_item(&e.location));
+            if !entries.is_empty() {
+                self.act(Action::Delete(entries));
             }
         } else if permanently {
-            self.act(Action::Delete(entry));
+            self.act(Action::Delete(entries));
         } else {
-            self.act(Action::Trash(entry));
+            self.act(Action::Trash(entries));
         }
+    }
+
+    /// Copy or cut what is selected. Nothing in the trash can be copied or cut.
+    fn copy_selected(&self, cut: bool) {
+        let entries: Vec<Entry> = self
+            .selected_all(self.active.get())
+            .into_iter()
+            .filter(|e| e.location.scheme() != Scheme::Trash)
+            .collect();
+        if entries.is_empty() {
+            return;
+        }
+        self.act(if cut {
+            Action::Cut(entries)
+        } else {
+            Action::Copy(entries)
+        });
     }
 
     /// The Menu key: the context menu of the selected row, or of the column.
     fn keyboard_menu(&self) {
         let index = self.active.get();
-        let entry = self.selected_in(index);
+        let entry = self.selected_all(index).into_iter().next();
         let widget: Option<gtk4::Widget> = self.slots.borrow().get(index).and_then(|s| {
             entry
                 .as_ref()
@@ -640,14 +683,44 @@ impl Inner {
                 }
                 glib::Propagation::Stop
             }
+            gdk::Key::c | gdk::Key::C if ctrl && !shift => {
+                self.copy_selected(false);
+                glib::Propagation::Stop
+            }
+            gdk::Key::x | gdk::Key::X if ctrl && !shift => {
+                self.copy_selected(true);
+                glib::Propagation::Stop
+            }
+            gdk::Key::v | gdk::Key::V if ctrl && !shift => {
+                let dir = self.nav.borrow().place().current_dir().clone();
+                if dir.scheme() != Scheme::Trash {
+                    self.act(Action::Paste(dir));
+                }
+                glib::Propagation::Stop
+            }
+            gdk::Key::d | gdk::Key::D if ctrl && !shift => {
+                let entries: Vec<Entry> = self
+                    .selected_all(self.active.get())
+                    .into_iter()
+                    .filter(|e| e.location.scheme() != Scheme::Trash)
+                    .collect();
+                if !entries.is_empty() {
+                    self.act(Action::Duplicate(entries));
+                }
+                glib::Propagation::Stop
+            }
+            // Enter opens every selected file. A folder is entered by selecting only it.
             gdk::Key::Return | gdk::Key::KP_Enter
                 if !ctrl
-                    && self.selected_in(self.active.get()).is_some_and(|e| {
-                        !e.is_dir_like() && e.location.scheme() != Scheme::Trash
-                    }) =>
+                    && self
+                        .selected_all(self.active.get())
+                        .iter()
+                        .any(|e| !e.is_dir_like() && e.location.scheme() != Scheme::Trash) =>
             {
-                if let Some(entry) = self.selected_in(self.active.get()) {
-                    self.act(Action::Open(entry));
+                for entry in self.selected_all(self.active.get()) {
+                    if !entry.is_dir_like() && entry.location.scheme() != Scheme::Trash {
+                        self.act(Action::Open(entry));
+                    }
                 }
                 glib::Propagation::Stop
             }
@@ -889,12 +962,23 @@ impl Inner {
     }
 
     /// Shows the preview pane after the last column when a non-folder is selected.
-    fn update_preview(self: &Rc<Self>, index: usize, entry: Option<&Entry>) {
+    fn update_preview(self: &Rc<Self>, index: usize, entry: Option<&Entry>, selection: &[Entry]) {
         // Only the last column decides what the preview shows. An earlier column reporting its
         // (unchanged) selection, for example when its listing is updated, must leave it alone;
         // opening a folder hides the preview when its new column is added.
         let is_last = index + 1 == self.slots.borrow().len();
         if !is_last {
+            return;
+        }
+        if selection.len() > 1 {
+            let widget = self.preview.widget();
+            if widget.parent().is_none() {
+                self.container.append(widget);
+                let target = self.slots.borrow().len();
+                self.request_scroll(target);
+            }
+            let bytes = selection.iter().filter_map(|e| e.size).sum();
+            self.preview.show_summary(selection.len(), bytes);
             return;
         }
         match entry {

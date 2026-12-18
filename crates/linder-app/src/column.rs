@@ -56,7 +56,7 @@ fn stem_length(name: &str, is_dir: bool) -> i32 {
 pub struct Column {
     frame: gtk4::Box,
     list: gtk4::ListView,
-    selection: gtk4::SingleSelection,
+    selection: gtk4::MultiSelection,
     store: gio::ListStore,
     error: gtk4::Label,
     notice: gtk4::Label,
@@ -72,11 +72,7 @@ impl Column {
         let store = gio::ListStore::new::<EntryObject>();
         // Nothing is selected until the user (or a key press) selects something: an automatic
         // selection would open folder after folder.
-        let selection = gtk4::SingleSelection::builder()
-            .model(&store)
-            .autoselect(false)
-            .can_unselect(true)
-            .build();
+        let selection = gtk4::MultiSelection::new(Some(store.clone()));
 
         let menu: Rc<RefCell<Option<MenuCallback>>> = Rc::new(RefCell::new(None));
         let edit: EditState = Rc::default();
@@ -130,6 +126,7 @@ impl Column {
         });
 
         let list = gtk4::ListView::new(Some(selection.clone()), Some(factory));
+        list.set_enable_rubberband(true);
         let scrolled = gtk4::ScrolledWindow::builder()
             .child(&list)
             .vexpand(true)
@@ -253,27 +250,49 @@ impl Column {
         tracing::debug!(items = self.store.n_items(), "column updated");
     }
 
-    /// The selected entry, if any.
-    pub fn selected_entry(&self) -> Option<Entry> {
-        self.selection
-            .selected_item()
-            .and_downcast::<EntryObject>()
+    /// The positions of everything selected, in order.
+    fn selected_positions(&self) -> Vec<u32> {
+        let bitset = self.selection.selection();
+        (0..bitset.size()).map(|i| bitset.nth(i as u32)).collect()
+    }
+
+    /// Everything selected, in list order.
+    pub fn selected_entries(&self) -> Vec<Entry> {
+        self.selected_positions()
+            .into_iter()
+            .filter_map(|position| self.store.item(position).and_downcast::<EntryObject>())
             .map(|object| object.entry())
+            .collect()
     }
 
-    /// The selected entry's location, if any.
-    pub fn selected_location(&self) -> Option<Location> {
-        self.selection
-            .selected_item()
-            .and_downcast::<EntryObject>()
-            .map(|object| object.location())
+    /// The selected entry, if exactly one is selected.
+    pub fn selected_entry(&self) -> Option<Entry> {
+        let mut selected = self.selected_entries();
+        (selected.len() == 1).then(|| selected.remove(0))
     }
 
-    /// The selected position, if any.
+    /// The selected position, if exactly one is selected.
     pub fn selected_position(&self) -> Option<u32> {
-        match self.selection.selected() {
-            gtk4::INVALID_LIST_POSITION => None,
-            position => Some(position),
+        match self.selected_positions().as_slice() {
+            [only] => Some(*only),
+            _ => None,
+        }
+    }
+
+    /// The locations of everything selected.
+    pub fn selected_locations(&self) -> Vec<Location> {
+        self.selected_entries()
+            .into_iter()
+            .map(|entry| entry.location)
+            .collect()
+    }
+
+    /// Selects these locations as well, without scrolling or moving focus.
+    pub fn select_locations_silently(&self, locations: &[Location]) {
+        for location in locations {
+            if let Some(position) = self.position_of(location) {
+                self.selection.select_item(position, false);
+            }
         }
     }
 
@@ -285,11 +304,6 @@ impl Column {
                 .and_downcast::<EntryObject>()
                 .is_some_and(|object| &object.location() == location)
         })
-    }
-
-    /// Selects a position without scrolling or moving focus.
-    pub fn select_silently(&self, position: u32) {
-        self.selection.set_selected(position);
     }
 
     /// Selects a position, scrolls it into view and moves focus to it.
@@ -311,7 +325,7 @@ impl Column {
 
     /// Clears the selection.
     pub fn unselect(&self) {
-        self.selection.set_selected(gtk4::INVALID_LIST_POSITION);
+        self.selection.unselect_all();
     }
 
     /// Calls `f` when the user right-clicks a row.
@@ -337,7 +351,7 @@ impl Column {
     /// Calls `f` whenever the selection changes (including when the selected item moves or
     /// disappears).
     pub fn connect_selection_changed(&self, f: impl Fn() + 'static) {
-        self.selection.connect_selected_notify(move |_| f());
+        self.selection.connect_selection_changed(move |_, _, _| f());
     }
 
     /// Calls `f` whenever keyboard focus enters this column.

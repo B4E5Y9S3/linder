@@ -16,6 +16,7 @@ pub fn message_for_listing(error: &CoreError) -> String {
         CoreError::NotADirectory => tr("This item is not a folder."),
         CoreError::NoSpace => tr("The disk is full."),
         CoreError::AlreadyExists => tr("An item with that name is in the way."),
+        CoreError::IntoItself => tr("This folder could not be read."),
         CoreError::Cancelled => tr("Loading was cancelled."),
         CoreError::Busy => tr("This folder is in use right now."),
         CoreError::Unsupported => {
@@ -42,6 +43,7 @@ pub fn message_for_operation(error: &CoreError) -> String {
         CoreError::NotADirectory => tr("A folder was expected here."),
         CoreError::NoSpace => tr("The disk is full."),
         CoreError::AlreadyExists => tr("An item with that name already exists."),
+        CoreError::IntoItself => tr("A folder can’t be copied or moved into itself."),
         CoreError::Cancelled => tr("The operation was cancelled."),
         CoreError::Busy => tr("The item is in use right now."),
         CoreError::Unsupported => tr("This is not supported for this item."),

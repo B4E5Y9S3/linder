@@ -2,20 +2,28 @@
 //! Carries out what the columns ask for: runs operations, builds the context menus and shows
 //! the dialogs.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use gtk4::glib;
 use gtk4::prelude::*;
 use linder_core::backend::Backend;
+use linder_core::clipboard::ClipboardFiles;
+use linder_core::transfer::{
+    self, Failure, Item as TransferItem, Mode, Resolver, TransferProgress,
+};
 use linder_core::{
-    CoreError, Entry, Jobs, Location, Operation, Outcome, Scheme, Settings, config, terminal,
+    CoreError, Entry, Hooks, Jobs, Location, Operation, Outcome, Scheme, Settings, config, terminal,
 };
 
 use crate::app_chooser;
 use crate::columns_view::{Action, ColumnsView, WeakColumnsView, is_trashed_item};
+use crate::conflict_dialog;
 use crate::errors::message_for_operation;
+use crate::file_clipboard::FileClipboard;
 use crate::i18n::tr;
+use crate::jobs_panel::JobsPanel;
 use crate::menu::{self, Item};
 use crate::sidebar::Sidebar;
 use crate::window::save_settings;
@@ -23,6 +31,10 @@ use crate::window::save_settings;
 struct Inner {
     backend: Rc<dyn Backend>,
     jobs: Jobs,
+    panel: JobsPanel,
+    clipboard: FileClipboard,
+    /// The open conflict dialog of each job, to close it when the job is cancelled.
+    dialogs: RefCell<HashMap<u64, glib::WeakRef<gtk4::Window>>>,
     view: WeakColumnsView,
     window: glib::WeakRef<gtk4::ApplicationWindow>,
     sidebar: Sidebar,
@@ -44,11 +56,19 @@ impl FileOps {
         Self(Rc::new(Inner {
             backend: backend.clone(),
             jobs: Jobs::default(),
+            panel: JobsPanel::new(),
+            clipboard: FileClipboard::new(window.clipboard()),
+            dialogs: RefCell::default(),
             view: view.downgrade(),
             window: window.downgrade(),
             sidebar: sidebar.clone(),
             settings: settings.clone(),
         }))
+    }
+
+    /// The button for the header bar.
+    pub fn jobs_button(&self) -> &gtk4::MenuButton {
+        self.0.panel.button()
     }
 
     pub fn handle(&self, action: Action) {
@@ -58,21 +78,26 @@ impl FileOps {
                 item,
                 name: name.into(),
             }),
-            Action::Trash(entry) => self.run(Operation::Trash {
-                item: entry.location,
+            Action::Trash(entries) => self.start(Operation::Trash {
+                items: locations(&entries),
             }),
-            Action::Delete(entry) => self.confirm_delete(entry.location),
+            Action::Delete(entries) => self.confirm_delete(locations(&entries)),
             Action::NewFolder(parent) => self.new_folder(parent),
+            Action::Copy(entries) => self.copy_to_clipboard(&entries, false),
+            Action::Cut(entries) => self.copy_to_clipboard(&entries, true),
+            Action::Paste(dir) => self.paste(dir),
+            Action::Duplicate(entries) => self.duplicate(&entries),
             Action::Menu {
-                entry,
+                entries,
                 dir,
                 widget,
                 x,
                 y,
             } => {
-                let items = match entry {
-                    Some(entry) => self.item_menu(entry, dir),
-                    None => self.folder_menu(dir),
+                let items = if entries.is_empty() {
+                    self.folder_menu(dir)
+                } else {
+                    self.item_menu(entries, dir)
                 };
                 if !items.is_empty() {
                     menu::show(&widget, x, y, items);
@@ -87,7 +112,7 @@ impl FileOps {
             tr("Empty the Trash?"),
             tr("All items in the Trash will be deleted. You can’t undo this action."),
             tr("Empty Trash"),
-            move || ops.run(Operation::EmptyTrash),
+            move || ops.start(Operation::EmptyTrash),
         );
     }
 
@@ -98,7 +123,80 @@ impl FileOps {
         });
     }
 
-    /// Starts an operation; the columns follow the filesystem's own change events.
+    // ---- clipboard --------------------------------------------------------------------------
+
+    fn copy_to_clipboard(&self, entries: &[Entry], cut: bool) {
+        self.0.clipboard.set(&ClipboardFiles {
+            cut,
+            items: locations(entries),
+        });
+    }
+
+    fn paste(&self, dest_dir: Location) {
+        let ops = self.clone();
+        glib::spawn_future_local(async move {
+            let Some(files) = ops.0.clipboard.read().await else {
+                return;
+            };
+            let mode = if files.cut { Mode::Move } else { Mode::Copy };
+            let items: Vec<TransferItem> = files
+                .items
+                .into_iter()
+                .map(|src| TransferItem {
+                    src,
+                    dest_dir: dest_dir.clone(),
+                })
+                .collect();
+            if ops.start_transfer(mode, items) && files.cut {
+                // What was cut is moved once; a second paste would find nothing.
+                ops.0.clipboard.clear();
+            }
+        });
+    }
+
+    fn duplicate(&self, entries: &[Entry]) {
+        let items = entries
+            .iter()
+            .filter_map(|entry| {
+                Some(TransferItem {
+                    src: entry.location.clone(),
+                    dest_dir: entry.location.parent()?,
+                })
+            })
+            .collect();
+        self.start_transfer(Mode::Copy, items);
+    }
+
+    /// Starts a copy or move, unless it makes no sense. Returns whether it was started.
+    fn start_transfer(&self, mode: Mode, items: Vec<TransferItem>) -> bool {
+        if items.is_empty() {
+            return false;
+        }
+        if let Err(error) = transfer::check(&items) {
+            self.alert(tr("This can’t be done."), message_for_operation(&error));
+            return false;
+        }
+        self.start(Operation::Transfer { mode, items });
+        true
+    }
+
+    // ---- running operations -----------------------------------------------------------------
+
+    /// Starts an operation: quick ones run silently, the others get a place in the panel.
+    fn start(&self, operation: Operation) {
+        let background = match &operation {
+            Operation::Transfer { .. } | Operation::Delete { .. } | Operation::EmptyTrash => true,
+            Operation::Trash { items } | Operation::Restore { items } => items.len() > 1,
+            Operation::NewFolder { .. } | Operation::Rename { .. } => false,
+        };
+        if background {
+            self.background(operation);
+        } else {
+            self.run(operation);
+        }
+    }
+
+    /// Runs a quick operation; the columns follow the filesystem's own change events.
     fn run(&self, operation: Operation) {
         let (_, job) = self.0.jobs.start(self.0.backend.clone(), operation.clone());
         let ops = self.clone();
@@ -123,9 +221,13 @@ impl FileOps {
                     }
                 }
                 // The row that had focus is gone; keep the keyboard in its column.
-                (Operation::Trash { item } | Operation::Delete { item }, _)
-                | (Operation::Restore { item }, _) => {
-                    if let Some(dir) = item.parent() {
+                (
+                    Operation::Trash { items }
+                    | Operation::Delete { items }
+                    | Operation::Restore { items },
+                    _,
+                ) => {
+                    if let Some(dir) = items.first().and_then(Location::parent) {
                         view.focus_dir(&dir);
                     }
                 }
@@ -134,6 +236,115 @@ impl FileOps {
             Err(CoreError::Cancelled) => {}
             Err(error) => self.report(operation, &error),
         }
+    }
+
+    /// Runs a long operation with progress in the panel.
+    fn background(&self, operation: Operation) {
+        let title = title_of(&operation);
+        let state = Rc::new(RefCell::new(TransferProgress::default()));
+        let id_cell = Rc::new(Cell::new(0_u64));
+        let hooks = Hooks {
+            observer: Some(Rc::new({
+                let state = state.clone();
+                move |progress| *state.borrow_mut() = progress.clone()
+            })),
+            resolver: Some(self.resolver(id_cell.clone())),
+        };
+        let (id, job) = self
+            .0
+            .jobs
+            .start_with(self.0.backend.clone(), operation.clone(), hooks);
+        id_cell.set(id);
+        let ops = self.clone();
+        self.0.panel.add(id, &title, state, {
+            let ops = ops.clone();
+            move || {
+                ops.0.jobs.cancel(id);
+                if let Some(dialog) = ops.0.dialogs.borrow_mut().remove(&id)
+                    && let Some(dialog) = dialog.upgrade()
+                {
+                    dialog.close();
+                }
+            }
+        });
+        glib::spawn_future_local(async move {
+            let result = job.await;
+            ops.0.dialogs.borrow_mut().remove(&id);
+            ops.background_finished(id, &operation, result);
+        });
+    }
+
+    fn background_finished(
+        &self,
+        id: u64,
+        operation: &Operation,
+        result: Result<Outcome, CoreError>,
+    ) {
+        match result {
+            Ok(Outcome::Incomplete(failures)) => self.failed(id, operation, &failures),
+            Ok(_) => {
+                self.0.panel.done(id);
+                self.finished(operation.clone(), Ok(Outcome::Done));
+            }
+            Err(CoreError::Cancelled) => self.0.panel.remove(id),
+            Err(error) => {
+                let retry = Some(self.retry_button(id, operation.clone()));
+                self.0
+                    .panel
+                    .fail(id, &message_for_operation(&error), &[], retry);
+            }
+        }
+    }
+
+    fn failed(&self, id: u64, operation: &Operation, failures: &[Failure]) {
+        let mut lines: Vec<String> = failures
+            .iter()
+            .map(|f| {
+                format!(
+                    "“{}”: {}",
+                    f.item.display_name(),
+                    message_for_operation(&f.error)
+                )
+            })
+            .collect();
+        lines.dedup();
+        let message = tr("Not everything could be done:");
+        // A trash that does not exist is not a reason to retry, but to delete instead.
+        let no_trash = matches!(operation, Operation::Trash { .. })
+            && failures.iter().all(|f| f.error == CoreError::Unsupported);
+        let action: (String, Box<dyn Fn()>) = if no_trash {
+            let ops = self.clone();
+            let items: Vec<Location> = failures.iter().map(|f| f.item.clone()).collect();
+            (
+                tr("Delete Immediately…"),
+                Box::new(move || ops.confirm_delete(items.clone())),
+            )
+        } else if let Some(retry) = operation.retry(failures) {
+            self.retry_button(id, retry)
+        } else {
+            self.0.panel.fail(id, &message, &lines, None);
+            return;
+        };
+        self.0.panel.fail(id, &message, &lines, Some(action));
+    }
+
+    fn retry_button(&self, _id: u64, operation: Operation) -> (String, Box<dyn Fn()>) {
+        let ops = self.clone();
+        (
+            tr("Retry"),
+            Box::new(move || ops.background(operation.clone())),
+        )
+    }
+
+    /// Builds what asks the person about conflicts for the job whose id will be in `id`.
+    fn resolver(&self, id: Rc<Cell<u64>>) -> Resolver {
+        let ops = self.clone();
+        Rc::new(move |conflict| {
+            let (answer, dialog) =
+                conflict_dialog::show(ops.0.window.upgrade().as_ref(), &conflict);
+            ops.0.dialogs.borrow_mut().insert(id.get(), dialog);
+            answer
+        })
     }
 
     /// Says what failed and offers to try again, or to delete where there is no trash.
@@ -145,9 +356,10 @@ impl FileOps {
             Operation::Delete { .. } => tr("The item couldn’t be deleted."),
             Operation::Restore { .. } => tr("The item couldn’t be put back."),
             Operation::EmptyTrash => tr("Not everything in the Trash could be deleted."),
+            Operation::Transfer { .. } => tr("The item couldn’t be copied or moved."),
         };
         let no_trash = match (&operation, error) {
-            (Operation::Trash { item }, CoreError::Unsupported) => Some(item.clone()),
+            (Operation::Trash { items }, CoreError::Unsupported) => Some(items.clone()),
             _ => None,
         };
         let (detail, button) = if no_trash.is_some() {
@@ -160,18 +372,34 @@ impl FileOps {
         };
         let ops = self.clone();
         self.confirm(message, detail, button, move || match &no_trash {
-            Some(item) => ops.run(Operation::Delete { item: item.clone() }),
-            None => ops.run(operation.clone()),
+            Some(items) => ops.start(Operation::Delete {
+                items: items.clone(),
+            }),
+            None => ops.start(operation.clone()),
         });
     }
 
-    fn confirm_delete(&self, item: Location) {
+    fn confirm_delete(&self, items: Vec<Location>) {
+        let message = match items.as_slice() {
+            [] => return,
+            [one] => format!("{} “{}”?", tr("Delete immediately"), one.display_name()),
+            many => format!(
+                "{} {} {}",
+                tr("Delete"),
+                many.len(),
+                tr("items immediately?")
+            ),
+        };
         let ops = self.clone();
         self.confirm(
-            format!("{} “{}”?", tr("Delete immediately"), item.display_name()),
+            message,
             tr("You can’t undo this action."),
             tr("Delete"),
-            move || ops.run(Operation::Delete { item: item.clone() }),
+            move || {
+                ops.start(Operation::Delete {
+                    items: items.clone(),
+                })
+            },
         );
     }
 
@@ -253,63 +481,93 @@ impl FileOps {
         Item::action(label, move || run(&ops))
     }
 
-    fn item_menu(&self, entry: Entry, dir: Location) -> Vec<Item> {
-        let location = entry.location.clone();
+    fn item_menu(&self, entries: Vec<Entry>, dir: Location) -> Vec<Item> {
+        let many = entries.len() > 1;
+        let locations = locations(&entries);
         let mut items = Vec::new();
-        if location.scheme() == Scheme::Trash {
-            if is_trashed_item(&location) {
-                let item = location.clone();
+        if entries[0].location.scheme() == Scheme::Trash {
+            let top: Vec<Location> = locations.into_iter().filter(is_trashed_item).collect();
+            if !top.is_empty() {
+                let put_back = top.clone();
                 items.push(self.item(tr("Put Back"), move |ops| {
-                    ops.run(Operation::Restore { item: item.clone() });
+                    ops.start(Operation::Restore {
+                        items: put_back.clone(),
+                    });
                 }));
                 items.push(self.item(tr("Delete Immediately"), move |ops| {
-                    ops.confirm_delete(location.clone());
+                    ops.confirm_delete(top.clone());
                 }));
             }
             return items;
         }
-        // Folders open by being selected.
-        items.push(self.item(tr("Open"), {
-            let (entry, dir) = (entry.clone(), dir.clone());
-            move |ops| {
-                if !entry.is_dir_like() {
-                    ops.open(&entry, None);
-                } else if let Some(view) = ops.0.view.upgrade() {
-                    view.reveal(dir.clone(), entry.location.clone(), false);
+        if !many {
+            let entry = entries[0].clone();
+            // Folders open by being selected.
+            items.push(self.item(tr("Open"), {
+                let (entry, dir) = (entry.clone(), dir.clone());
+                move |ops| {
+                    if !entry.is_dir_like() {
+                        ops.open(&entry, None);
+                    } else if let Some(view) = ops.0.view.upgrade() {
+                        view.reveal(dir.clone(), entry.location.clone(), false);
+                    }
                 }
-            }
-        }));
-        if !entry.is_dir_like() {
-            let mut apps: Vec<Item> = entry
-                .content_type
-                .as_deref()
-                .map(|kind| self.0.backend.apps_for(kind))
-                .unwrap_or_default()
-                .into_iter()
-                .map(|app| {
-                    let entry = entry.clone();
-                    self.item(app.name, move |ops| ops.open(&entry, Some(app.id.clone())))
-                })
-                .collect();
-            apps.push(self.item(tr("Other…"), {
-                let entry = entry.clone();
-                move |ops| ops.choose_app(entry.clone())
             }));
-            items.push(Item::Submenu(tr("Open With"), apps));
-        }
-        items.push(self.item(tr("Rename"), {
-            let location = location.clone();
-            move |ops| {
-                if let Some(view) = ops.0.view.upgrade() {
-                    view.reveal(dir.clone(), location.clone(), true);
-                }
+            if !entry.is_dir_like() {
+                let mut apps: Vec<Item> = entry
+                    .content_type
+                    .as_deref()
+                    .map(|kind| self.0.backend.apps_for(kind))
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|app| {
+                        let entry = entry.clone();
+                        self.item(app.name, move |ops| ops.open(&entry, Some(app.id.clone())))
+                    })
+                    .collect();
+                apps.push(self.item(tr("Other…"), {
+                    let entry = entry.clone();
+                    move |ops| ops.choose_app(entry.clone())
+                }));
+                items.push(Item::Submenu(tr("Open With"), apps));
             }
+            items.push(self.item(tr("Rename"), {
+                let location = entry.location.clone();
+                let dir = dir.clone();
+                move |ops| {
+                    if let Some(view) = ops.0.view.upgrade() {
+                        view.reveal(dir.clone(), location.clone(), true);
+                    }
+                }
+            }));
+        }
+        items.push(self.item(tr("Duplicate"), {
+            let entries = entries.clone();
+            move |ops| ops.duplicate(&entries)
         }));
         items.push(self.item(tr("Move to Trash"), {
-            let item = location.clone();
-            move |ops| ops.run(Operation::Trash { item: item.clone() })
+            let items = locations.clone();
+            move |ops| {
+                ops.start(Operation::Trash {
+                    items: items.clone(),
+                })
+            }
         }));
-        if entry.is_dir_like() {
+        items.push(self.item(tr("Copy"), {
+            let entries = entries.clone();
+            move |ops| ops.copy_to_clipboard(&entries, false)
+        }));
+        items.push(self.item(tr("Cut"), {
+            let entries = entries.clone();
+            move |ops| ops.copy_to_clipboard(&entries, true)
+        }));
+        if !many && entries[0].is_dir_like() && self.0.clipboard.has_files() {
+            let target = entries[0].location.clone();
+            let label = format!("{} “{}”", tr("Paste into"), entries[0].display_name);
+            items.push(self.item(label, move |ops| ops.paste(target.clone())));
+        }
+        if !many && entries[0].is_dir_like() {
+            let location = entries[0].location.clone();
             items.push(self.item(tr("Open in Terminal"), {
                 let location = location.clone();
                 move |ops| ops.open_terminal(&location)
@@ -331,13 +589,18 @@ impl FileOps {
         if dir.scheme() == Scheme::Trash {
             return Vec::new();
         }
-        let terminal_dir = dir.clone();
-        vec![
-            self.item(tr("New Folder"), move |ops| ops.new_folder(dir.clone())),
-            self.item(tr("Open in Terminal"), move |ops| {
-                ops.open_terminal(&terminal_dir);
-            }),
-        ]
+        let mut items = vec![self.item(tr("New Folder"), {
+            let dir = dir.clone();
+            move |ops| ops.new_folder(dir.clone())
+        })];
+        if self.0.clipboard.has_files() {
+            let target = dir.clone();
+            items.push(self.item(tr("Paste"), move |ops| ops.paste(target.clone())));
+        }
+        items.push(self.item(tr("Open in Terminal"), move |ops| {
+            ops.open_terminal(&dir);
+        }));
+        items
     }
 
     fn toggle_pin(&self, location: &Location) {
@@ -349,5 +612,52 @@ impl FileOps {
         }
         save_settings(&settings);
         self.0.sidebar.set_pins(settings.pinned_locations());
+    }
+}
+
+fn locations(entries: &[Entry]) -> Vec<Location> {
+    entries.iter().map(|e| e.location.clone()).collect()
+}
+
+/// What the panel calls an operation.
+fn title_of(operation: &Operation) -> String {
+    let count = |n: usize, one: &Location| {
+        if n == 1 {
+            format!("“{}”", one.display_name())
+        } else {
+            format!("{n} {}", tr("items"))
+        }
+    };
+    match operation {
+        Operation::Transfer { mode, items } => {
+            let verb = if *mode == Mode::Copy {
+                tr("Copying")
+            } else {
+                tr("Moving")
+            };
+            match items.first() {
+                Some(first) => format!(
+                    "{verb} {} {} “{}”",
+                    count(items.len(), &first.src),
+                    tr("to"),
+                    first.dest_dir.display_name()
+                ),
+                None => verb,
+            }
+        }
+        Operation::Delete { items } if !items.is_empty() => {
+            format!("{} {}", tr("Deleting"), count(items.len(), &items[0]))
+        }
+        Operation::Trash { items } if !items.is_empty() => format!(
+            "{} {} {}",
+            tr("Moving"),
+            count(items.len(), &items[0]),
+            tr("to the Trash")
+        ),
+        Operation::Restore { items } if !items.is_empty() => {
+            format!("{} {}", tr("Putting back"), count(items.len(), &items[0]))
+        }
+        Operation::EmptyTrash => tr("Emptying the Trash"),
+        _ => tr("Working…"),
     }
 }
