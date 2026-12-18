@@ -73,5 +73,12 @@ headerbar.linder-toolbar {
 .linder-pathbar button.current label { font-weight: 600; }
 .linder-pathbar .chevron { opacity: 0.45; }
 
+/* The rectangle dragged over empty space to select several items */
+.linder-lasso {
+  background-color: alpha(@theme_selected_bg_color, 0.2);
+  border: 1px solid @theme_selected_bg_color;
+  border-radius: 2px;
+}
+
 /* Renaming in place */
 entry.linder-rename { min-height: 0; padding: 0 4px; }

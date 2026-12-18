@@ -5,6 +5,10 @@ Versioning: Semantic Versioning.
 
 ## [Unreleased]
 
+### Bug Fixes
+
+- **app:** Select by dragging a rectangle with the selection following it live, and clear the selection by clicking empty space
+
 ## [0.0.6] - 2026-12-18
 
 ### Features

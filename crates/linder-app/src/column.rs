@@ -126,7 +126,8 @@ impl Column {
         });
 
         let list = gtk4::ListView::new(Some(selection.clone()), Some(factory));
-        list.set_enable_rubberband(true);
+        // GTK only applies its own rubber band when the button is released (see `lasso`).
+        list.set_enable_rubberband(false);
         let scrolled = gtk4::ScrolledWindow::builder()
             .child(&list)
             .vexpand(true)
@@ -148,13 +149,26 @@ impl Column {
         });
         scrolled.add_controller(background);
 
+        let lasso = gtk4::Box::builder()
+            .css_classes(["linder-lasso"])
+            .halign(gtk4::Align::Start)
+            .valign(gtk4::Align::Start)
+            .can_target(false)
+            .visible(false)
+            .build();
+        let overlay = gtk4::Overlay::new();
+        overlay.set_vexpand(true);
+        overlay.set_child(Some(&scrolled));
+        overlay.add_overlay(&lasso);
+        wire_lasso(&list, &selection, &items, &overlay, &lasso);
+
         let error = message_label("error");
         let notice = message_label("warning");
 
         let content = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
         content.set_width_request(DEFAULT_WIDTH);
         content.append(&error);
-        content.append(&scrolled);
+        content.append(&overlay);
         // Below the list, so a notice never moves the rows the user is pointing at.
         content.append(&notice);
 
@@ -502,6 +516,103 @@ fn bind_row(row: &gtk4::Box, entry: &Entry) {
             row.set_tooltip_text(None);
         }
     }
+}
+
+/// The bound row at each position, with its bounds inside `list`.
+fn visible_rows(items: &RowRegistry, list: &gtk4::ListView) -> Vec<(u32, gtk4::graphene::Rect)> {
+    items
+        .borrow()
+        .iter()
+        .filter_map(|item| item.upgrade())
+        .filter(|item| item.item().is_some())
+        .filter_map(|item| {
+            let bounds = item.child()?.compute_bounds(list)?;
+            Some((item.position(), bounds))
+        })
+        .collect()
+}
+
+type RowRegistry = Rc<RefCell<Vec<gtk4::glib::WeakRef<gtk4::ListItem>>>>;
+
+/// Selecting by dragging a rectangle over empty space, with the selection following the
+/// rectangle as it moves. A plain click on empty space clears the selection.
+fn wire_lasso(
+    list: &gtk4::ListView,
+    selection: &gtk4::MultiSelection,
+    items: &RowRegistry,
+    overlay: &gtk4::Overlay,
+    lasso: &gtk4::Box,
+) {
+    let held: Rc<RefCell<Vec<u32>>> = Rc::default();
+    let drag = gtk4::GestureDrag::builder()
+        .button(1)
+        .propagation_phase(gtk4::PropagationPhase::Capture)
+        .build();
+    drag.connect_drag_begin({
+        let (list, selection, items, held) =
+            (list.clone(), selection.clone(), items.clone(), held.clone());
+        move |gesture, x, y| {
+            let point = gtk4::graphene::Point::new(x as f32, y as f32);
+            if visible_rows(&items, &list)
+                .iter()
+                .any(|(_, bounds)| bounds.contains_point(&point))
+            {
+                // A click on a row is the list's own business.
+                gesture.set_state(gtk4::EventSequenceState::Denied);
+                return;
+            }
+            let extend = gesture.current_event_state().intersects(
+                gtk4::gdk::ModifierType::CONTROL_MASK | gtk4::gdk::ModifierType::SHIFT_MASK,
+            );
+            let bitset = selection.selection();
+            *held.borrow_mut() = if extend {
+                (0..bitset.size()).map(|i| bitset.nth(i as u32)).collect()
+            } else {
+                selection.unselect_all();
+                Vec::new()
+            };
+        }
+    });
+    drag.connect_drag_update({
+        let (list, selection, items, overlay, lasso) = (
+            list.clone(),
+            selection.clone(),
+            items.clone(),
+            overlay.clone(),
+            lasso.clone(),
+        );
+        move |gesture, dx, dy| {
+            let Some((sx, sy)) = gesture.start_point() else {
+                return;
+            };
+            let (x0, y0) = (sx.min(sx + dx) as f32, sy.min(sy + dy) as f32);
+            let (width, height) = (dx.abs() as f32, dy.abs() as f32);
+            let rect = gtk4::graphene::Rect::new(x0, y0, width, height);
+            let selected = gtk4::Bitset::new_empty();
+            for position in held.borrow().iter() {
+                selected.add(*position);
+            }
+            for (position, bounds) in visible_rows(&items, &list) {
+                if bounds.intersection(&rect).is_some() {
+                    selected.add(position);
+                }
+            }
+            let mask = gtk4::Bitset::new_range(0, selection.n_items());
+            selection.set_selection(&selected, &mask);
+            if let Some(corner) = list.compute_point(&overlay, &gtk4::graphene::Point::new(x0, y0))
+            {
+                lasso.set_margin_start(corner.x() as i32);
+                lasso.set_margin_top(corner.y() as i32);
+                lasso.set_size_request(width as i32, height as i32);
+                lasso.set_visible(true);
+            }
+        }
+    });
+    drag.connect_drag_end({
+        let lasso = lasso.clone();
+        move |_, _, _| lasso.set_visible(false)
+    });
+    list.add_controller(drag);
 }
 
 /// The label, text field and message of a row.
