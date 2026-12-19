@@ -5,6 +5,13 @@ Versioning: Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.0.8] - 2026-12-19
+
+### Features
+
+- **core:** Add tab actions and the tab index logic
+- **app:** Add tabs: a tab strip, new, close and switch keys, "Open in New Tab", and shared view options
+
 ## [0.0.7] - 2026-12-19
 
 ### Features
