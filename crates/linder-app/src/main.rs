@@ -22,6 +22,7 @@ mod pool;
 mod preview_pane;
 mod sidebar;
 mod style;
+mod tabs;
 mod view_menu;
 mod window;
 

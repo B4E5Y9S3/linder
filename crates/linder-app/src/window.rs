@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The main window: a Finder-style toolbar, the sidebar, the columns and the path bar.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use futures::StreamExt;
@@ -9,7 +9,7 @@ use gtk4::glib;
 use gtk4::prelude::*;
 use linder_core::backend::Backend;
 use linder_core::state::WindowState;
-use linder_core::{Issue, Location, Place, Scheme, State, paths, prefs};
+use linder_core::{Action, Issue, ListingConfig, Location, Place, Scheme, State, paths, prefs};
 
 use crate::columns_view::ColumnsView;
 use crate::errors::message_for_eject;
@@ -18,21 +18,24 @@ use crate::i18n::tr;
 use crate::live_prefs::LivePrefs;
 use crate::pathbar::{self, PathBar};
 use crate::sidebar::Sidebar;
+use crate::tabs::Tabs;
 use crate::view_menu;
 
 const SIDEBAR_WIDTH: i32 = 210;
 
-/// Builds and presents a window showing the home directory.
+/// Shows a configuration in the view-options menu.
+type ShowOptions = Rc<dyn Fn(ListingConfig)>;
+
+/// Builds and presents a window with one tab showing the home directory.
 pub fn present(
     app: &gtk4::Application,
     backend: Rc<dyn Backend>,
     settings: Rc<RefCell<State>>,
     live: LivePrefs,
 ) {
-    let view = ColumnsView::new(backend.clone(), Location::local(paths::home_dir()));
-    apply_prefs(&view, &live.get(), true);
     let sidebar = Sidebar::new();
     let pathbar = PathBar::new();
+    let tabs = Tabs::new();
 
     // Toolbar: back and forward on the left, the current folder in the middle.
     let back = toolbar_button("go-previous-symbolic", &tr("Back"));
@@ -54,11 +57,15 @@ pub fn present(
     let empty_trash = gtk4::Button::with_label(&tr("Empty Trash"));
     empty_trash.set_visible(false);
     header.pack_end(&empty_trash);
+    let add_tab = gtk4::Button::from_icon_name("list-add-symbolic");
+    add_tab.add_css_class("flat");
+    add_tab.set_tooltip_text(Some(&tr("New Tab")));
+    tabs.set_add_button(&add_tab);
 
     let paned = gtk4::Paned::builder()
         .orientation(gtk4::Orientation::Horizontal)
         .start_child(sidebar.widget())
-        .end_child(view.widget())
+        .end_child(tabs.widget())
         .position(SIDEBAR_WIDTH)
         .resize_start_child(false)
         .shrink_start_child(false)
@@ -83,9 +90,63 @@ pub fn present(
     }
     window.set_titlebar(Some(&header));
 
-    // Everything that mirrors where the user is.
-    let update = {
-        let weak_view = view.downgrade();
+    wire_pins(&sidebar, &settings);
+    wire_eject(&backend, &sidebar, &window);
+    let ops = FileOps::new(&backend, &window, &sidebar, &settings, &live);
+    ops.set_view_source({
+        let tabs = tabs.downgrade();
+        move || tabs.upgrade().and_then(|t| t.active_view())
+    });
+    ops.set_new_tab({
+        let tabs = tabs.downgrade();
+        move |location| {
+            if let Some(tabs) = tabs.upgrade() {
+                tabs.add(location);
+            }
+        }
+    });
+
+    // How folders are shown is shared by the tabs: one place decides, all views follow.
+    let shared = Rc::new(Cell::new(live.get().view.listing_config()));
+    let show_options: Rc<RefCell<Option<ShowOptions>>> = Rc::default();
+    let apply_everywhere: Rc<dyn Fn(ListingConfig)> = Rc::new({
+        let (tabs, shared, show) = (tabs.downgrade(), shared.clone(), show_options.clone());
+        move |config| {
+            shared.set(config);
+            if let Some(tabs) = tabs.upgrade() {
+                for view in tabs.views() {
+                    view.set_listing_config(config);
+                }
+            }
+            let show = show.borrow().clone();
+            if let Some(show) = show {
+                show(config);
+            }
+        }
+    });
+    let (view_button, show) = view_menu::build(
+        &window,
+        shared.get(),
+        {
+            let apply = apply_everywhere.clone();
+            move |config| apply(config)
+        },
+        {
+            let (ops, live) = (ops.clone(), live.clone());
+            move || open_settings_file(&ops, &live)
+        },
+    );
+    *show_options.borrow_mut() = Some(show);
+    header.pack_end(ops.jobs_button());
+    header.pack_end(&view_button);
+    empty_trash.connect_clicked({
+        let ops = ops.clone();
+        move |_| ops.empty_trash()
+    });
+    load_sidebar_contents(&backend, &sidebar, &settings);
+
+    // Everything that mirrors where the user is in the active tab.
+    let refresh = Rc::new({
         let (sidebar, pathbar, back, forward) = (
             sidebar.clone(),
             pathbar.clone(),
@@ -95,10 +156,7 @@ pub fn present(
         let (title_icon, title_label, window) =
             (title_icon.clone(), title_label.clone(), window.clone());
         let empty_trash = empty_trash.clone();
-        move || {
-            let Some(view) = weak_view.upgrade() else {
-                return;
-            };
+        move |view: &ColumnsView| {
             let place = view.place();
             let (icon, name) = pathbar::describe(place.current_dir());
             title_icon.set_icon_name(Some(icon));
@@ -110,71 +168,157 @@ pub fn present(
             forward.set_sensitive(view.can_go_forward());
             empty_trash.set_visible(place.current_dir().scheme() == Scheme::Trash);
         }
-    };
-    view.connect_place_changed(update.clone());
-    update();
+    });
+
+    // A new tab's view: set up like all the others.
+    tabs.set_factory({
+        let (backend, ops, live) = (backend.clone(), ops.clone(), live.clone());
+        let (weak_tabs, shared, refresh) = (tabs.downgrade(), shared.clone(), refresh.clone());
+        let apply = apply_everywhere.clone();
+        move |location| {
+            let view = ColumnsView::new(backend.clone(), location);
+            let prefs = live.get();
+            view.set_listing_config(shared.get());
+            view.set_column_width(prefs.view.column_width);
+            view.set_bindings(prefs.keys.clone());
+            view.connect_action({
+                let ops = ops.clone();
+                move |action| ops.handle(action)
+            });
+            // Ctrl+H in one tab changes them all.
+            view.connect_listing_config_changed({
+                let (shared, apply) = (shared.clone(), apply.clone());
+                move |config| {
+                    if config != shared.get() {
+                        apply(config);
+                    }
+                }
+            });
+            view.connect_place_changed({
+                let (weak_view, weak_tabs, refresh) =
+                    (view.downgrade(), weak_tabs.clone(), refresh.clone());
+                move || {
+                    let (Some(view), Some(tabs)) = (weak_view.upgrade(), weak_tabs.upgrade())
+                    else {
+                        return;
+                    };
+                    let (_, name) = pathbar::describe(view.place().current_dir());
+                    tabs.set_title(&view, &name);
+                    if tabs
+                        .active_view()
+                        .is_some_and(|active| active.widget() == view.widget())
+                    {
+                        refresh(&view);
+                    }
+                }
+            });
+            view
+        }
+    });
+    tabs.connect_switched({
+        let refresh = refresh.clone();
+        move |view| {
+            refresh(view);
+            view.focus_active();
+        }
+    });
+    tabs.connect_empty({
+        let window = window.downgrade();
+        move || {
+            if let Some(window) = window.upgrade() {
+                window.close();
+            }
+        }
+    });
 
     back.connect_clicked({
-        let weak = view.downgrade();
+        let tabs = tabs.downgrade();
         move |_| {
-            if let Some(view) = weak.upgrade() {
+            if let Some(view) = tabs.upgrade().and_then(|t| t.active_view()) {
                 view.go_back();
             }
         }
     });
     forward.connect_clicked({
-        let weak = view.downgrade();
+        let tabs = tabs.downgrade();
         move |_| {
-            if let Some(view) = weak.upgrade() {
+            if let Some(view) = tabs.upgrade().and_then(|t| t.active_view()) {
                 view.go_forward();
             }
         }
     });
-
     sidebar.connect_open({
-        let weak = view.downgrade();
+        let tabs = tabs.downgrade();
         move |location| {
-            if let Some(view) = weak.upgrade() {
+            if let Some(view) = tabs.upgrade().and_then(|t| t.active_view()) {
                 view.go_to(Place::new(location));
             }
         }
     });
     pathbar.connect_navigate({
-        let weak = view.downgrade();
+        let tabs = tabs.downgrade();
         move |location| {
-            if let Some(view) = weak.upgrade() {
+            if let Some(view) = tabs.upgrade().and_then(|t| t.active_view()) {
                 view.open_path_segment(location);
             }
         }
     });
-
-    wire_pins(&sidebar, &settings);
-    wire_eject(&backend, &sidebar, &window);
-    let ops = FileOps::new(&backend, &view, &window, &sidebar, &settings, &live);
-    view.connect_action({
-        let ops = ops.clone();
-        move |action| ops.handle(action)
+    add_tab.connect_clicked({
+        let tabs = tabs.downgrade();
+        move |_| {
+            if let Some(tabs) = tabs.upgrade() {
+                new_tab_here(&tabs);
+            }
+        }
     });
-    header.pack_end(ops.jobs_button());
-    header.pack_end(&view_menu::build(&window, &view, {
-        let (ops, live) = (ops.clone(), live.clone());
-        move || open_settings_file(&ops, &live)
-    }));
-    empty_trash.connect_clicked({
-        let ops = ops.clone();
-        move |_| ops.empty_trash()
-    });
-    load_sidebar_contents(&backend, &sidebar, &settings);
 
-    // Changes to the settings file reach this window as they are saved.
+    // The tab keys belong to the window, so they work wherever the focus is.
+    let bindings = Rc::new(RefCell::new(live.get().keys));
+    let keys = gtk4::EventControllerKey::new();
+    keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
+    keys.connect_key_pressed({
+        let (tabs, bindings) = (tabs.downgrade(), bindings.clone());
+        move |controller, key, _, state| {
+            // A text field being edited gets every key.
+            let typing = controller
+                .widget()
+                .and_then(|w| w.root())
+                .and_then(|root| root.focus())
+                .is_some_and(|focus| focus.is::<gtk4::Text>());
+            let Some(tabs) = tabs.upgrade().filter(|_| !typing) else {
+                return glib::Propagation::Proceed;
+            };
+            let accel = crate::keymap::accel_of(key, state);
+            let action = bindings.borrow().action_for(&accel);
+            match action {
+                Some(Action::NewTab) => new_tab_here(&tabs),
+                Some(Action::CloseTab) => tabs.close_active(),
+                Some(Action::NextTab) => tabs.step(1),
+                Some(Action::PreviousTab) => tabs.step(-1),
+                Some(Action::GoToTab(n)) => tabs.go_to(n),
+                _ => return glib::Propagation::Proceed,
+            }
+            glib::Propagation::Stop
+        }
+    });
+    window.add_controller(keys);
+
+    // Changes to the settings file reach every tab of this window as they are saved.
     live.connect_changed({
-        let weak = view.downgrade();
+        let (tabs, shared, apply) = (tabs.downgrade(), shared.clone(), apply_everywhere.clone());
+        let bindings = bindings.clone();
         move |prefs, changes| {
-            if let Some(view) = weak.upgrade() {
-                if changes.view {
-                    apply_prefs(&view, prefs, false);
+            let Some(tabs) = tabs.upgrade() else { return };
+            if changes.view {
+                shared.set(prefs.view.listing_config());
+                apply(prefs.view.listing_config());
+                for view in tabs.views() {
+                    view.set_column_width(prefs.view.column_width);
                 }
-                if changes.keys {
+            }
+            if changes.keys {
+                *bindings.borrow_mut() = prefs.keys.clone();
+                for view in tabs.views() {
                     view.set_bindings(prefs.keys.clone());
                 }
             }
@@ -186,9 +330,9 @@ pub fn present(
     });
     banner.show_issues(&live.issues());
 
-    // The window owns the view: the closure lives as long as the window does. Closing also
+    // The window owns the tabs: the closure lives as long as the window does. Closing also
     // remembers how big the window was.
-    let keep_alive = view.clone();
+    let keep_alive = tabs.clone();
     window.connect_close_request({
         let settings = settings.clone();
         move |window| {
@@ -210,9 +354,24 @@ pub fn present(
         }
     });
 
+    tabs.add(Location::local(paths::home_dir()));
     window.present();
-    view.focus_first();
+    if let Some(view) = tabs.active_view() {
+        view.focus_first();
+    }
     tracing::info!("window presented");
+}
+
+/// Opens a tab at the folder the active tab is showing.
+fn new_tab_here(tabs: &Tabs) {
+    let here = tabs.active_view().map_or_else(
+        || Location::local(paths::home_dir()),
+        |v| v.place().current_dir().clone(),
+    );
+    tabs.add(here);
+    if let Some(view) = tabs.active_view() {
+        view.focus_first();
+    }
 }
 
 fn toolbar_button(icon: &str, tooltip: &str) -> gtk4::Button {
@@ -236,16 +395,6 @@ fn wire_pins(sidebar: &Sidebar, settings: &Rc<RefCell<State>>) {
 pub fn save_state(state: &State) {
     if let Err(error) = state.save_to(&State::default_path()) {
         tracing::warn!(kind = ?error.kind(), "could not save the state");
-    }
-}
-
-/// Applies the settings that decide how folders look and which keys do what. At start the view
-/// is told everything; on a reload only what changed is passed in.
-fn apply_prefs(view: &ColumnsView, prefs: &prefs::Prefs, all: bool) {
-    view.set_listing_config(prefs.view.listing_config());
-    view.set_column_width(prefs.view.column_width);
-    if all {
-        view.set_bindings(prefs.keys.clone());
     }
 }
 

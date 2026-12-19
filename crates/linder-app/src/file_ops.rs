@@ -18,7 +18,7 @@ use linder_core::{
 };
 
 use crate::app_chooser;
-use crate::columns_view::{Action, ColumnsView, WeakColumnsView, is_trashed_item};
+use crate::columns_view::{Action, ColumnsView, is_trashed_item};
 use crate::conflict_dialog;
 use crate::errors::message_for_operation;
 use crate::file_clipboard::FileClipboard;
@@ -29,6 +29,12 @@ use crate::menu::{self, Item};
 use crate::sidebar::Sidebar;
 use crate::window::save_state;
 
+/// Finds the view of the active tab.
+type ViewSource = Rc<dyn Fn() -> Option<ColumnsView>>;
+
+/// Opens a folder in a new tab.
+type NewTab = Rc<dyn Fn(Location)>;
+
 struct Inner {
     backend: Rc<dyn Backend>,
     jobs: Jobs,
@@ -36,7 +42,10 @@ struct Inner {
     clipboard: FileClipboard,
     /// The open conflict dialog of each job, to close it when the job is cancelled.
     dialogs: RefCell<HashMap<u64, glib::WeakRef<gtk4::Window>>>,
-    view: WeakColumnsView,
+    /// The view of the active tab, set by the window.
+    view_source: RefCell<Option<ViewSource>>,
+    /// Opens a folder in a new tab, set by the window.
+    new_tab: RefCell<Option<NewTab>>,
     window: glib::WeakRef<gtk4::ApplicationWindow>,
     sidebar: Sidebar,
     settings: Rc<RefCell<State>>,
@@ -50,7 +59,6 @@ pub struct FileOps(Rc<Inner>);
 impl FileOps {
     pub fn new(
         backend: &Rc<dyn Backend>,
-        view: &ColumnsView,
         window: &gtk4::ApplicationWindow,
         sidebar: &Sidebar,
         settings: &Rc<RefCell<State>>,
@@ -62,12 +70,35 @@ impl FileOps {
             panel: JobsPanel::new(),
             clipboard: FileClipboard::new(window.clipboard()),
             dialogs: RefCell::default(),
-            view: view.downgrade(),
+            view_source: RefCell::new(None),
+            new_tab: RefCell::new(None),
             window: window.downgrade(),
             sidebar: sidebar.clone(),
             settings: settings.clone(),
             prefs: prefs.clone(),
         }))
+    }
+
+    /// Says how to find the view that file operations should show their results in.
+    pub fn set_view_source(&self, source: impl Fn() -> Option<ColumnsView> + 'static) {
+        *self.0.view_source.borrow_mut() = Some(Rc::new(source));
+    }
+
+    /// Says how to open a folder in a new tab.
+    pub fn set_new_tab(&self, open: impl Fn(Location) + 'static) {
+        *self.0.new_tab.borrow_mut() = Some(Rc::new(open));
+    }
+
+    fn view(&self) -> Option<ColumnsView> {
+        let source = self.0.view_source.borrow().clone();
+        source.and_then(|source| source())
+    }
+
+    fn open_in_new_tab(&self, location: Location) {
+        let open = self.0.new_tab.borrow().clone();
+        if let Some(open) = open {
+            open(location);
+        }
     }
 
     /// The button for the header bar.
@@ -211,7 +242,7 @@ impl FileOps {
     }
 
     fn finished(&self, operation: Operation, result: Result<Outcome, CoreError>) {
-        let Some(view) = self.0.view.upgrade() else {
+        let Some(view) = self.view() else {
             return;
         };
         match result {
@@ -533,11 +564,17 @@ impl FileOps {
                 move |ops| {
                     if !entry.is_dir_like() {
                         ops.open(&entry, None);
-                    } else if let Some(view) = ops.0.view.upgrade() {
+                    } else if let Some(view) = ops.view() {
                         view.reveal(dir.clone(), entry.location.clone(), false);
                     }
                 }
             }));
+            if entry.is_dir_like() {
+                let folder = entry.location.clone();
+                items.push(self.item(tr("Open in New Tab"), move |ops| {
+                    ops.open_in_new_tab(folder.clone());
+                }));
+            }
             if !entry.is_dir_like() {
                 let mut apps: Vec<Item> = entry
                     .content_type
@@ -560,7 +597,7 @@ impl FileOps {
                 let location = entry.location.clone();
                 let dir = dir.clone();
                 move |ops| {
-                    if let Some(view) = ops.0.view.upgrade() {
+                    if let Some(view) = ops.view() {
                         view.reveal(dir.clone(), location.clone(), true);
                     }
                 }

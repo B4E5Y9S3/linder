@@ -88,3 +88,17 @@ entry.linder-rename { min-height: 0; padding: 0 4px; }
   background-color: alpha(@warning_color, 0.25);
   padding: 6px 12px;
 }
+
+/* Tabs: the strip is quiet and the pages keep the columns' own look */
+notebook.linder-tabs,
+notebook.linder-tabs > stack {
+  background: none;
+}
+notebook.linder-tabs > header {
+  background-color: @headerbar_bg_color;
+  border-bottom: 1px solid @borders;
+}
+notebook.linder-tabs > header > tabs > tab {
+  min-height: 0;
+  padding: 2px 6px;
+}

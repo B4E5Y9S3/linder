@@ -247,11 +247,6 @@ impl ColumnsView {
         self.inner.set_config(config);
     }
 
-    /// How the columns are ordered and filtered.
-    pub fn listing_config(&self) -> ListingConfig {
-        self.inner.config.get()
-    }
-
     /// Makes every column this wide, now, and makes it the width new columns start with.
     pub fn set_column_width(&self, width: i32) {
         self.inner.set_column_width(width);
@@ -272,6 +267,14 @@ impl ColumnsView {
     pub fn reveal(&self, dir: Location, item: Location, rename: bool) {
         *self.inner.reveal.borrow_mut() = Some((dir, item, rename));
         self.inner.try_reveal();
+    }
+
+    /// Gives keyboard focus to the column that last had it.
+    pub fn focus_active(&self) {
+        let active = self.inner.active.get();
+        if let Some(slot) = self.inner.slots.borrow().get(active) {
+            slot.column.focus();
+        }
     }
 
     /// Gives keyboard focus back to the column showing `dir`.
@@ -673,6 +676,10 @@ impl Inner {
         let accel = crate::keymap::accel_of(key, state);
         let action = self.bindings.borrow().action_for(&accel);
         if let Some(action) = action {
+            // Tabs belong to the window, which has already had its turn.
+            if action.is_window_level() {
+                return glib::Propagation::Proceed;
+            }
             self.run_key_action(action);
             return glib::Propagation::Stop;
         }
@@ -742,6 +749,12 @@ impl Inner {
             }
             KeyAction::ToggleHidden => self.toggle_hidden(),
             KeyAction::ContextMenu => self.keyboard_menu(),
+            // Window-level actions never get here.
+            KeyAction::NewTab
+            | KeyAction::CloseTab
+            | KeyAction::NextTab
+            | KeyAction::PreviousTab
+            | KeyAction::GoToTab(_) => {}
         }
     }
 

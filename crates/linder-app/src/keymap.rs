@@ -22,6 +22,10 @@ pub fn accel_of(key: gdk::Key, state: gdk::ModifierType) -> Accel {
 
 /// The keypad's arrows, Enter and Delete are the same keys as the main ones to the bindings.
 fn base_name(name: &str) -> String {
+    // Shift+Tab is a key of its own to GDK.
+    if name == "ISO_Left_Tab" {
+        return "Tab".to_owned();
+    }
     match name
         .strip_prefix("KP_")
         .or_else(|| name.strip_prefix("kp_"))
@@ -71,6 +75,13 @@ mod tests {
         assert_eq!(
             accel_of(gdk::Key::KP_Delete, gdk::ModifierType::SHIFT_MASK),
             linder_core::keys::parse_accel("<Shift>Delete").unwrap()
+        );
+        assert_eq!(
+            accel_of(
+                gdk::Key::ISO_Left_Tab,
+                gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK
+            ),
+            linder_core::keys::parse_accel("<Ctrl><Shift>Tab").unwrap()
         );
         // Num Lock and Caps Lock are not modifiers we care about.
         assert_eq!(

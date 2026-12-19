@@ -3,11 +3,13 @@
 //! Hidden Files, and the way to the settings file. The choices last for the window's life
 //! (D-045); `settings.toml` holds the defaults.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gtk4::gio;
 use gtk4::prelude::*;
 use linder_core::{ListingConfig, SortKey};
 
-use crate::columns_view::ColumnsView;
 use crate::i18n::tr;
 
 const SORTS: [(&str, SortKey); 4] = [
@@ -24,78 +26,79 @@ fn sort_name(key: SortKey) -> &'static str {
         .map_or("name", |(n, _)| n)
 }
 
-/// The button, with its actions installed on `window` under the name `view`.
+/// The button, with its actions installed on `window` under the name `view`. `apply` is told
+/// every change the person makes; the returned function shows a configuration that was
+/// changed elsewhere (Ctrl+H, the settings file).
 pub fn build(
     window: &gtk4::ApplicationWindow,
-    view: &ColumnsView,
+    initial: ListingConfig,
+    apply: impl Fn(ListingConfig) + 'static,
     open_settings_file: impl Fn() + 'static,
-) -> gtk4::MenuButton {
+) -> (gtk4::MenuButton, Rc<dyn Fn(ListingConfig)>) {
     let group = gio::SimpleActionGroup::new();
-    let config = view.listing_config();
+    let current = Rc::new(Cell::new(initial));
+    let apply = Rc::new(apply);
 
     let sort = gio::SimpleAction::new_stateful(
         "sort",
         Some(glib_string_type()),
-        &sort_name(config.sort).to_variant(),
+        &sort_name(initial.sort).to_variant(),
     );
     sort.connect_change_state({
-        let weak = view.downgrade();
+        let (current, apply) = (current.clone(), apply.clone());
         move |action, value| {
-            let (Some(view), Some(name)) = (weak.upgrade(), value.and_then(|v| v.get::<String>()))
-            else {
+            let Some(name) = value.and_then(|v| v.get::<String>()) else {
                 return;
             };
             if let Some((_, key)) = SORTS.iter().find(|(n, _)| *n == name) {
                 action.set_state(&name.to_variant());
-                view.set_listing_config(ListingConfig {
+                current.set(ListingConfig {
                     sort: *key,
-                    ..view.listing_config()
+                    ..current.get()
                 });
+                apply(current.get());
             }
         }
     });
     group.add_action(&sort);
 
     // Each switch changes one field of the configuration.
-    let switch = |name: &str, on: bool, apply: fn(&mut ListingConfig, bool)| {
+    let switch = |name: &str, on: bool, change: fn(&mut ListingConfig, bool)| {
         let action = gio::SimpleAction::new_stateful(name, None, &on.to_variant());
         action.connect_change_state({
-            let weak = view.downgrade();
+            let (current, apply) = (current.clone(), apply.clone());
             move |action, value| {
-                let (Some(view), Some(on)) = (weak.upgrade(), value.and_then(|v| v.get::<bool>()))
-                else {
+                let Some(on) = value.and_then(|v| v.get::<bool>()) else {
                     return;
                 };
                 action.set_state(&on.to_variant());
-                let mut config = view.listing_config();
-                apply(&mut config, on);
-                view.set_listing_config(config);
+                let mut config = current.get();
+                change(&mut config, on);
+                current.set(config);
+                apply(config);
             }
         });
         group.add_action(&action);
         action
     };
-    let descending = switch("descending", config.descending, |c, on| c.descending = on);
-    let folders_first = switch("folders-first", config.folders_first, |c, on| {
+    let descending = switch("descending", initial.descending, |c, on| c.descending = on);
+    let folders_first = switch("folders-first", initial.folders_first, |c, on| {
         c.folders_first = on;
     });
-    let hidden = switch("hidden", config.show_hidden, |c, on| c.show_hidden = on);
+    let hidden = switch("hidden", initial.show_hidden, |c, on| c.show_hidden = on);
 
     let settings_file = gio::SimpleAction::new("settings-file", None);
     settings_file.connect_activate(move |_, _| open_settings_file());
     group.add_action(&settings_file);
-
-    // Changes made elsewhere (Ctrl+H, the settings file) show up in the menu.
-    view.connect_listing_config_changed({
-        let (sort, descending, folders_first, hidden) = (sort, descending, folders_first, hidden);
-        move |config| {
-            sort.set_state(&sort_name(config.sort).to_variant());
-            descending.set_state(&config.descending.to_variant());
-            folders_first.set_state(&config.folders_first.to_variant());
-            hidden.set_state(&config.show_hidden.to_variant());
-        }
-    });
     window.insert_action_group("view", Some(&group));
+
+    let show: Rc<dyn Fn(ListingConfig)> = Rc::new(move |config| {
+        current.set(config);
+        sort.set_state(&sort_name(config.sort).to_variant());
+        descending.set_state(&config.descending.to_variant());
+        folders_first.set_state(&config.folders_first.to_variant());
+        hidden.set_state(&config.show_hidden.to_variant());
+    });
 
     let sort_menu = gio::Menu::new();
     for (name, label) in [
@@ -114,11 +117,12 @@ pub fn build(
     menu.append(Some(&tr("Folders First")), Some("view.folders-first"));
     menu.append(Some(&tr("Show Hidden Files")), Some("view.hidden"));
     menu.append(Some(&tr("Settings File…")), Some("view.settings-file"));
-    gtk4::MenuButton::builder()
+    let button = gtk4::MenuButton::builder()
         .icon_name("view-list-symbolic")
         .tooltip_text(tr("View Options"))
         .menu_model(&menu)
-        .build()
+        .build();
+    (button, show)
 }
 
 fn glib_string_type() -> &'static gtk4::glib::VariantTy {
