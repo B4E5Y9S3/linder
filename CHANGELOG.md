@@ -5,6 +5,13 @@ Versioning: Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.0.7] - 2026-12-19
+
+### Features
+
+- **core:** Add validated settings, configurable key bindings, sort keys and a separate state file
+- **app:** Add live-reloading settings with a problems banner, a view-options menu, "Settings File…" and window size memory
+
 ### Bug Fixes
 
 - **app:** Select by dragging a rectangle with the selection following it live, and clear the selection by clicking empty space
