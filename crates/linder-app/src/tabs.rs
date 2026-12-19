@@ -145,7 +145,9 @@ impl Tabs {
         let view = factory(location);
         let label = gtk4::Label::builder()
             .ellipsize(gtk4::pango::EllipsizeMode::End)
-            .max_width_chars(22)
+            // Without a minimum width the notebook shrinks a long name to just “…”.
+            .width_chars(10)
+            .max_width_chars(24)
             .build();
         label.set_text(&crate::pathbar::describe(view.place().current_dir()).1);
         let position = tabs::insert_position(self.active_index(), self.len());

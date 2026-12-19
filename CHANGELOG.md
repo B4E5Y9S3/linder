@@ -5,6 +5,10 @@ Versioning: Semantic Versioning.
 
 ## [Unreleased]
 
+### Bug Fixes
+
+- **app:** Show long folder names on tabs instead of just an ellipsis
+
 ## [0.0.8] - 2026-12-19
 
 ### Features
