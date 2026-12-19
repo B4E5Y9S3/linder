@@ -24,11 +24,17 @@ pub enum Action {
     Duplicate,
     ToggleHidden,
     ContextMenu,
+    NewTab,
+    CloseTab,
+    NextTab,
+    PreviousTab,
+    /// Jump to the tab with this number, 1 to 9.
+    GoToTab(u8),
 }
 
 impl Action {
     /// Every action, in the order conflicts are reported.
-    pub const ALL: [Action; 15] = [
+    pub const ALL: [Action; 28] = [
         Action::ColumnNext,
         Action::ColumnPrevious,
         Action::Back,
@@ -44,6 +50,19 @@ impl Action {
         Action::Duplicate,
         Action::ToggleHidden,
         Action::ContextMenu,
+        Action::NewTab,
+        Action::CloseTab,
+        Action::NextTab,
+        Action::PreviousTab,
+        Action::GoToTab(1),
+        Action::GoToTab(2),
+        Action::GoToTab(3),
+        Action::GoToTab(4),
+        Action::GoToTab(5),
+        Action::GoToTab(6),
+        Action::GoToTab(7),
+        Action::GoToTab(8),
+        Action::GoToTab(9),
     ];
 
     /// The name used in `settings.toml`.
@@ -64,7 +83,25 @@ impl Action {
             Self::Duplicate => "duplicate",
             Self::ToggleHidden => "toggle_hidden",
             Self::ContextMenu => "context_menu",
+            Self::NewTab => "new_tab",
+            Self::CloseTab => "close_tab",
+            Self::NextTab => "next_tab",
+            Self::PreviousTab => "previous_tab",
+            Self::GoToTab(n) => {
+                const NAMES: [&str; 9] = [
+                    "tab_1", "tab_2", "tab_3", "tab_4", "tab_5", "tab_6", "tab_7", "tab_8", "tab_9",
+                ];
+                NAMES[usize::from(n.clamp(1, 9)) - 1]
+            }
         }
+    }
+
+    /// Whether the window, not the folder view, carries this action out.
+    pub fn is_window_level(self) -> bool {
+        matches!(
+            self,
+            Self::NewTab | Self::CloseTab | Self::NextTab | Self::PreviousTab | Self::GoToTab(_)
+        )
     }
 
     pub fn from_name(name: &str) -> Option<Self> {
@@ -89,6 +126,17 @@ impl Action {
             Self::Duplicate => &["<Ctrl>d"],
             Self::ToggleHidden => &["<Ctrl>h"],
             Self::ContextMenu => &["Menu", "<Shift>F10"],
+            Self::NewTab => &["<Ctrl>t"],
+            Self::CloseTab => &["<Ctrl>w"],
+            Self::NextTab => &["<Ctrl>Tab", "<Ctrl>Page_Down"],
+            Self::PreviousTab => &["<Ctrl><Shift>Tab", "<Ctrl>Page_Up"],
+            Self::GoToTab(n) => {
+                const KEYS: [&str; 9] = [
+                    "<Alt>1", "<Alt>2", "<Alt>3", "<Alt>4", "<Alt>5", "<Alt>6", "<Alt>7", "<Alt>8",
+                    "<Alt>9",
+                ];
+                std::slice::from_ref(&KEYS[usize::from(n.clamp(1, 9)) - 1])
+            }
         }
     }
 }

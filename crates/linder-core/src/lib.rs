@@ -20,6 +20,7 @@ pub mod pool;
 pub mod prefs;
 pub mod preview;
 pub mod state;
+pub mod tabs;
 pub mod telemetry;
 pub mod terminal;
 pub mod thumbs;
