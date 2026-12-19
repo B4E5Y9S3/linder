@@ -7,9 +7,9 @@
 
 pub mod backend;
 pub mod clipboard;
-pub mod config;
 pub mod entry;
 pub mod error;
+pub mod keys;
 pub mod listing;
 pub mod location;
 pub mod mime;
@@ -17,7 +17,9 @@ pub mod navigation;
 pub mod ops;
 pub mod paths;
 pub mod pool;
+pub mod prefs;
 pub mod preview;
+pub mod state;
 pub mod telemetry;
 pub mod terminal;
 pub mod thumbs;
@@ -27,18 +29,20 @@ pub mod typeahead;
 #[cfg(test)]
 mod testutil;
 
-pub use config::Settings;
 pub use entry::{Entry, EntryKind, SymlinkInfo};
 pub use error::{CoreError, ErrorKind};
-pub use listing::{Listing, ListingChange, ListingConfig};
+pub use keys::{Accel, Action, Bindings};
+pub use listing::{Listing, ListingChange, ListingConfig, SortKey};
 pub use location::{Location, Scheme};
 pub use navigation::{History, NavChange, NavColumn, Navigation, Place};
 pub use ops::{Hooks, Jobs, NameError, Operation, Outcome, validate_name};
 pub use pool::{BlockingPool, CancelToken, run_blocking};
+pub use prefs::{IconTheme, Issue, Prefs};
 pub use preview::{
     ImagePreview, Metadata, PreviewContext, PreviewImage, PreviewProvider, PreviewRegistry,
     PreviewSkip,
 };
+pub use state::State;
 pub use thumbs::ThumbCache;
 pub use typeahead::TypeAhead;
 

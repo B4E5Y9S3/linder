@@ -20,6 +20,20 @@ use crate::entry::Entry;
 use crate::error::CoreError;
 use crate::location::Location;
 
+/// What a [`Listing`] is ordered by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SortKey {
+    /// Natural, case-insensitive name order.
+    #[default]
+    Name,
+    /// The kind of file (its content type, else its extension), then the name.
+    Kind,
+    /// Last modification time, oldest first.
+    Modified,
+    /// Size, smallest first.
+    Size,
+}
+
 /// How a [`Listing`] orders and filters entries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ListingConfig {
@@ -27,6 +41,10 @@ pub struct ListingConfig {
     pub show_hidden: bool,
     /// Sort directories (and symlinks to directories) before everything else.
     pub folders_first: bool,
+    /// What to sort by.
+    pub sort: SortKey,
+    /// Reverse the order of `sort` (folders still come first if `folders_first`).
+    pub descending: bool,
 }
 
 impl Default for ListingConfig {
@@ -34,6 +52,8 @@ impl Default for ListingConfig {
         Self {
             show_hidden: false,
             folders_first: true,
+            sort: SortKey::Name,
+            descending: false,
         }
     }
 }
@@ -138,17 +158,31 @@ impl Listing {
 
     /// Shows or hides hidden entries. Returns `[Reset]` if the visible list changed.
     pub fn set_show_hidden(&self, show: bool) -> Vec<ListingChange> {
+        let config = ListingConfig {
+            show_hidden: show,
+            ..self.config()
+        };
+        self.set_config(config)
+    }
+
+    /// How the listing is ordered and filtered right now.
+    pub fn config(&self) -> ListingConfig {
+        self.0.borrow().config
+    }
+
+    /// Changes the order or the filter. Returns `[Reset]` if anything changed.
+    pub fn set_config(&self, new: ListingConfig) -> Vec<ListingChange> {
         let mut inner = self.0.borrow_mut();
-        if inner.config.show_hidden == show {
+        let old = inner.config;
+        if old == new {
             return Vec::new();
         }
-        inner.config.show_hidden = show;
-        let config = inner.config;
-        if show {
+        inner.config = new;
+        let config = new;
+        if new.show_hidden && !old.show_hidden {
             let held = std::mem::take(&mut inner.held_back);
             inner.visible.extend(held.into_iter().map(Rc::new));
-            inner.visible.sort_by(|a, b| compare(&config, a, b));
-        } else {
+        } else if !new.show_hidden && old.show_hidden {
             let all = std::mem::take(&mut inner.visible);
             let (visible, held): (Vec<_>, Vec<_>) = all.into_iter().partition(|e| !e.hidden);
             inner.visible = visible;
@@ -157,6 +191,7 @@ impl Listing {
                 .map(|e| Rc::try_unwrap(e).unwrap_or_else(|shared| (*shared).clone()))
                 .collect();
         }
+        inner.visible.sort_by(|a, b| compare(&config, a, b));
         vec![ListingChange::Reset]
     }
 
@@ -332,7 +367,33 @@ fn compare(config: &ListingConfig, a: &Entry, b: &Entry) -> Ordering {
             _ => {}
         }
     }
-    natural_cmp(&a.display_name, &b.display_name).then_with(|| a.location.cmp(&b.location))
+    let by_name = || natural_cmp(&a.display_name, &b.display_name);
+    let primary = match config.sort {
+        SortKey::Name => by_name(),
+        SortKey::Kind => kind_key(a).cmp(&kind_key(b)),
+        SortKey::Modified => a.modified.cmp(&b.modified),
+        SortKey::Size => a.size.unwrap_or(0).cmp(&b.size.unwrap_or(0)),
+    };
+    let primary = if config.descending {
+        primary.reverse()
+    } else {
+        primary
+    };
+    primary
+        .then_with(by_name)
+        .then_with(|| a.location.cmp(&b.location))
+}
+
+/// What "kind" sorts by: the content type, or the lowercase extension if there is none.
+fn kind_key(entry: &Entry) -> String {
+    if let Some(kind) = &entry.content_type {
+        return kind.clone();
+    }
+    entry
+        .display_name
+        .rsplit_once('.')
+        .map(|(_, extension)| extension.to_lowercase())
+        .unwrap_or_default()
 }
 
 /// Case-insensitive "natural" comparison: digit runs compare by numeric value, so `file2`
@@ -398,14 +459,6 @@ mod tests {
     fn dir(name: &str) -> Entry {
         entry(name, EntryKind::Dir, name.starts_with('.'))
     }
-    fn names(listing: &Listing) -> Vec<String> {
-        listing
-            .snapshot()
-            .into_iter()
-            .map(|e| e.display_name)
-            .collect()
-    }
-
     /// Replays changes onto a plain vector, the way a UI list model would.
     fn apply(mirror: &mut Vec<Entry>, changes: Vec<ListingChange>, listing: &Listing) {
         for change in changes {
@@ -418,6 +471,62 @@ mod tests {
                 ListingChange::Update { index, entry } => mirror[index] = entry,
             }
         }
+    }
+
+    fn sized(name: &str, size: u64, secs: u64, kind: &str) -> Entry {
+        let mut entry = Entry::new(Location::local(format!("/d/{name}")), EntryKind::File);
+        entry.size = Some(size);
+        entry.modified = Some(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs));
+        entry.content_type = Some(kind.to_owned());
+        entry
+    }
+
+    fn names(listing: &Listing) -> Vec<String> {
+        listing
+            .snapshot()
+            .into_iter()
+            .map(|e| e.display_name)
+            .collect()
+    }
+
+    #[test]
+    fn every_sort_key_orders_in_both_directions_and_folders_stay_first() {
+        let listing = Listing::new(ListingConfig::default());
+        listing.insert_batch(vec![
+            sized("b.txt", 30, 300, "text/plain"),
+            sized("a.png", 10, 100, "image/png"),
+            sized("c.pdf", 20, 200, "application/pdf"),
+            Entry::new(Location::local("/d/dir"), EntryKind::Dir),
+        ]);
+        let config = |sort, descending| ListingConfig {
+            sort,
+            descending,
+            ..ListingConfig::default()
+        };
+        let cases = [
+            (SortKey::Name, false, ["dir", "a.png", "b.txt", "c.pdf"]),
+            (SortKey::Name, true, ["dir", "c.pdf", "b.txt", "a.png"]),
+            (SortKey::Size, false, ["dir", "a.png", "c.pdf", "b.txt"]),
+            (SortKey::Size, true, ["dir", "b.txt", "c.pdf", "a.png"]),
+            (SortKey::Modified, false, ["dir", "a.png", "c.pdf", "b.txt"]),
+            (SortKey::Modified, true, ["dir", "b.txt", "c.pdf", "a.png"]),
+            (SortKey::Kind, false, ["dir", "c.pdf", "a.png", "b.txt"]),
+            (SortKey::Kind, true, ["dir", "b.txt", "a.png", "c.pdf"]),
+        ];
+        for (sort, descending, expected) in cases {
+            let new = config(sort, descending);
+            let changed = new != listing.config();
+            assert_eq!(listing.set_config(new).is_empty(), !changed);
+            assert_eq!(
+                names(&listing),
+                expected,
+                "{sort:?} descending={descending}"
+            );
+        }
+        // Unchanged settings change nothing; new files land in the right place.
+        assert!(listing.set_config(config(SortKey::Kind, true)).is_empty());
+        listing.insert_batch(vec![sized("d.zzz", 5, 50, "text/zzz")]);
+        assert_eq!(names(&listing), ["dir", "d.zzz", "b.txt", "a.png", "c.pdf"]);
     }
 
     #[test]

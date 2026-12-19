@@ -15,17 +15,25 @@ const KNOWN: [&str; 7] = [
     "xterm",
 ];
 
-/// The command to run: `$LINDER_TERMINAL`, else `$TERMINAL`, else the first known terminal on
-/// `$PATH`. A variable may carry arguments, separated by spaces. The terminal is started with
+/// The command to run: `$LINDER_TERMINAL`, else the `configured` one (from the settings), else
+/// `$TERMINAL`, else the first known terminal on `$PATH`. A variable may carry arguments, separated by spaces. The terminal is started with
 /// the folder as its working directory.
-pub fn command(env: impl Fn(&str) -> Option<OsString>) -> Option<Vec<OsString>> {
-    for variable in ["LINDER_TERMINAL", "TERMINAL"] {
-        let words: Vec<OsString> = env(variable)
-            .and_then(|v| v.into_string().ok())
-            .map(|v| v.split_whitespace().map(OsString::from).collect())
-            .unwrap_or_default();
-        if !words.is_empty() {
-            return Some(words);
+pub fn command(
+    env: impl Fn(&str) -> Option<OsString>,
+    configured: Option<&str>,
+) -> Option<Vec<OsString>> {
+    let words = |text: Option<String>| -> Vec<OsString> {
+        text.map(|v| v.split_whitespace().map(OsString::from).collect())
+            .unwrap_or_default()
+    };
+    let from_env = |name: &str| words(env(name).and_then(|v| v.into_string().ok()));
+    for found in [
+        from_env("LINDER_TERMINAL"),
+        words(configured.map(str::to_owned)),
+        from_env("TERMINAL"),
+    ] {
+        if !found.is_empty() {
+            return Some(found);
         }
     }
     let path = env("PATH")?;
@@ -68,7 +76,17 @@ mod tests {
             "TERMINAL" => Some(OsString::from("foot --server")),
             _ => None,
         };
-        assert_eq!(command(env), Some(vec!["foot".into(), "--server".into()]));
+        assert_eq!(
+            command(env, None),
+            Some(vec!["foot".into(), "--server".into()])
+        );
+        // The setting comes before $TERMINAL but after $LINDER_TERMINAL.
+        assert_eq!(command(env, Some("wezterm")), Some(vec!["wezterm".into()]));
+        let only_setting = |_: &str| None;
+        assert_eq!(
+            command(only_setting, Some("kitty -1")),
+            Some(vec!["kitty".into(), "-1".into()])
+        );
     }
 
     #[test]
@@ -87,7 +105,7 @@ mod tests {
         }
         let path = tmp.path().as_os_str().to_owned();
         let env = |name: &str| (name == "PATH").then(|| path.clone());
-        assert_eq!(command(env), Some(vec!["kitty".into()]));
-        assert_eq!(command(|_| None), None);
+        assert_eq!(command(env, None), Some(vec!["kitty".into()]));
+        assert_eq!(command(|_| None, None), None);
     }
 }
