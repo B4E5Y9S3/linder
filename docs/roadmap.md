@@ -11,7 +11,7 @@ mutation starts only after the read-only half is solid.
 | 0.0.4 | Preview column: metadata + image preview | done (verified by owner) | [steps/0.0.4-preview-column.md](steps/0.0.4-preview-column.md) |
 | 0.0.5 | Rename, new folder, open, Open With, trash | done (verified by owner) | [steps/0.0.5-basic-file-ops.md](steps/0.0.5-basic-file-ops.md) |
 | 0.0.6 | Multi-selection; copy / move / paste with progress and conflicts | done (verified by owner) | [steps/0.0.6-copy-move-paste.md](steps/0.0.6-copy-move-paste.md) |
-| 0.0.7 | Validated settings with live reload, configurable keys, sort and view options, window size | planned | [steps/0.0.7-settings-and-keys.md](steps/0.0.7-settings-and-keys.md) |
+| 0.0.7 | Validated settings with live reload, configurable keys, sort and view options, window size | built, awaiting owner verification | [steps/0.0.7-settings-and-keys.md](steps/0.0.7-settings-and-keys.md) |
 | 0.0.8 | Tabs | planned | [steps/0.0.8-tabs.md](steps/0.0.8-tabs.md) |
 | 0.0.9 | Session restore: tabs and open folders come back, switchable in settings | planned | [steps/0.0.9-session-restore.md](steps/0.0.9-session-restore.md) |
 | 0.1.0 | Polish and bug-fix release (no new features) | planned | [steps/0.1.0-early-release.md](steps/0.1.0-early-release.md) |
