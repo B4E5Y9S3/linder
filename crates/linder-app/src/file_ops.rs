@@ -14,7 +14,7 @@ use linder_core::transfer::{
     self, Failure, Item as TransferItem, Mode, Resolver, TransferProgress,
 };
 use linder_core::{
-    CoreError, Entry, Hooks, Jobs, Location, Operation, Outcome, Scheme, Settings, config, terminal,
+    CoreError, Entry, Hooks, Jobs, Location, Operation, Outcome, Scheme, State, state, terminal,
 };
 
 use crate::app_chooser;
@@ -24,9 +24,10 @@ use crate::errors::message_for_operation;
 use crate::file_clipboard::FileClipboard;
 use crate::i18n::tr;
 use crate::jobs_panel::JobsPanel;
+use crate::live_prefs::LivePrefs;
 use crate::menu::{self, Item};
 use crate::sidebar::Sidebar;
-use crate::window::save_settings;
+use crate::window::save_state;
 
 struct Inner {
     backend: Rc<dyn Backend>,
@@ -38,7 +39,8 @@ struct Inner {
     view: WeakColumnsView,
     window: glib::WeakRef<gtk4::ApplicationWindow>,
     sidebar: Sidebar,
-    settings: Rc<RefCell<Settings>>,
+    settings: Rc<RefCell<State>>,
+    prefs: LivePrefs,
 }
 
 /// The file operations of one window.
@@ -51,7 +53,8 @@ impl FileOps {
         view: &ColumnsView,
         window: &gtk4::ApplicationWindow,
         sidebar: &Sidebar,
-        settings: &Rc<RefCell<Settings>>,
+        settings: &Rc<RefCell<State>>,
+        prefs: &LivePrefs,
     ) -> Self {
         Self(Rc::new(Inner {
             backend: backend.clone(),
@@ -63,6 +66,7 @@ impl FileOps {
             window: window.downgrade(),
             sidebar: sidebar.clone(),
             settings: settings.clone(),
+            prefs: prefs.clone(),
         }))
     }
 
@@ -434,7 +438,8 @@ impl FileOps {
     }
 
     fn open(&self, entry: &Entry, app: Option<String>) {
-        let terminal = terminal::command(|name| std::env::var_os(name));
+        let configured = self.0.prefs.get().terminal;
+        let terminal = terminal::command(|name| std::env::var_os(name), configured.as_deref());
         let opening = self
             .0
             .backend
@@ -463,8 +468,28 @@ impl FileOps {
         );
     }
 
+    /// Opens a file by its location, with the default application.
+    pub fn open_location(&self, location: &Location) {
+        let configured = self.0.prefs.get().terminal;
+        let terminal = terminal::command(|name| std::env::var_os(name), configured.as_deref());
+        let opening = self.0.backend.open(location, None, terminal.as_deref());
+        let ops = self.clone();
+        glib::spawn_future_local(async move {
+            if let Err(error) = opening.await {
+                let detail = match error {
+                    CoreError::Unsupported => {
+                        tr("No application is set to open this kind of file.")
+                    }
+                    other => message_for_operation(&other),
+                };
+                ops.alert(tr("The item couldn’t be opened."), detail);
+            }
+        });
+    }
+
     fn open_terminal(&self, dir: &Location) {
-        let result = match terminal::command(|name| std::env::var_os(name)) {
+        let configured = self.0.prefs.get().terminal;
+        let result = match terminal::command(|name| std::env::var_os(name), configured.as_deref()) {
             Some(command) => self.0.backend.open_terminal(dir, &command),
             None => Err(CoreError::NotFound),
         };
@@ -573,7 +598,7 @@ impl FileOps {
                 move |ops| ops.open_terminal(&location)
             }));
             let pinned = self.0.settings.borrow().is_pinned(&location);
-            if pinned || config::pin_string(&location).is_some() {
+            if pinned || state::pin_string(&location).is_some() {
                 let label = if pinned {
                     tr("Remove from Sidebar")
                 } else {
@@ -610,7 +635,7 @@ impl FileOps {
         } else {
             settings.add_pin(location);
         }
-        save_settings(&settings);
+        save_state(&settings);
         self.0.sidebar.set_pins(settings.pinned_locations());
     }
 }

@@ -38,17 +38,39 @@ pub fn themed(names: &[String]) -> gio::ThemedIcon {
     gio::ThemedIcon::from_names(&names)
 }
 
-/// Makes GTK use the bundled theme for every icon in the app. If the theme cannot be found the
-/// system icon theme stays in effect.
-pub fn install(display: &gdk::Display) {
-    let Some(root) = pick_root(candidates()) else {
-        tracing::warn!("the bundled icon theme was not found; using the system icon theme");
-        return;
-    };
-    IconTheme::for_display(display).add_search_path(&root);
-    Settings::for_display(display).set_gtk_icon_theme_name(Some(THEME_NAME));
-    tracing::info!("using the bundled icon theme");
-    tracing::debug!(root = ?root, "icon theme location");
+thread_local! {
+    /// The theme name GTK started with, to go back to for `system`.
+    static SYSTEM_THEME: std::cell::RefCell<Option<Option<String>>> = const { std::cell::RefCell::new(None) };
+    static SEARCH_PATH_ADDED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Makes GTK use the icon theme the settings ask for, now: the bundled WhiteSur theme, or the
+/// one the system had. If the bundled theme cannot be found the system theme stays in effect.
+pub fn apply(display: &gdk::Display, theme: linder_core::IconTheme) {
+    let settings = Settings::for_display(display);
+    SYSTEM_THEME.with(|slot| {
+        slot.borrow_mut()
+            .get_or_insert_with(|| settings.gtk_icon_theme_name().map(|n| n.to_string()));
+    });
+    match theme {
+        linder_core::IconTheme::System => {
+            let name = SYSTEM_THEME.with(|slot| slot.borrow().clone().flatten());
+            settings.set_gtk_icon_theme_name(name.as_deref());
+            tracing::info!("using the system icon theme");
+        }
+        linder_core::IconTheme::Bundled => {
+            let Some(root) = pick_root(candidates()) else {
+                tracing::warn!("the bundled icon theme was not found; using the system icon theme");
+                return;
+            };
+            if !SEARCH_PATH_ADDED.with(|added| added.replace(true)) {
+                IconTheme::for_display(display).add_search_path(&root);
+            }
+            settings.set_gtk_icon_theme_name(Some(THEME_NAME));
+            tracing::info!("using the bundled icon theme");
+            tracing::debug!(root = ?root, "icon theme location");
+        }
+    }
 }
 
 #[cfg(test)]

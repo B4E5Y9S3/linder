@@ -16,8 +16,8 @@ use gtk4::prelude::*;
 use gtk4::{gdk, glib};
 use linder_core::backend::{Backend, WatchEvent};
 use linder_core::{
-    CoreError, Entry, History, Listing, ListingChange, ListingConfig, Location, NavChange,
-    Navigation, Place, Scheme, TypeAhead, validate_name,
+    Action as KeyAction, Bindings, CoreError, Entry, History, Listing, ListingChange,
+    ListingConfig, Location, NavChange, Navigation, Place, Scheme, TypeAhead, validate_name,
 };
 
 use crate::column::Column;
@@ -58,6 +58,9 @@ pub enum Action {
 
 type ActionHandler = Rc<dyn Fn(Action)>;
 
+/// Told when the ordering or filter of the columns changes.
+type ConfigListener = Rc<dyn Fn(ListingConfig)>;
+
 /// True for items directly in the trash, the only ones that can be put back or deleted.
 pub fn is_trashed_item(location: &Location) -> bool {
     location.parent() == Some(Location::trash())
@@ -87,7 +90,11 @@ struct Inner {
     container: gtk4::Box,
     scrolled: gtk4::ScrolledWindow,
     preview: PreviewPane,
-    show_hidden: Cell<bool>,
+    /// How every column orders and filters its listing.
+    config: Cell<ListingConfig>,
+    column_width: Cell<i32>,
+    bindings: RefCell<Bindings>,
+    view_listeners: RefCell<Vec<ConfigListener>>,
     typeahead: RefCell<TypeAhead>,
     /// Index of the column that has (or last had) keyboard focus.
     active: Cell<usize>,
@@ -150,7 +157,10 @@ impl ColumnsView {
             container,
             scrolled,
             preview: PreviewPane::new(),
-            show_hidden: Cell::new(false),
+            config: Cell::new(ListingConfig::default()),
+            column_width: Cell::new(linder_core::prefs::DEFAULT_COLUMN_WIDTH),
+            bindings: RefCell::new(Bindings::default()),
+            view_listeners: RefCell::new(Vec::new()),
             typeahead: RefCell::new(TypeAhead::new()),
             active: Cell::new(0),
             suppress: Cell::new(false),
@@ -227,6 +237,31 @@ impl ColumnsView {
         self.inner.listeners.borrow_mut().push(Rc::new(f));
     }
 
+    /// Uses these key bindings from now on.
+    pub fn set_bindings(&self, bindings: Bindings) {
+        *self.inner.bindings.borrow_mut() = bindings;
+    }
+
+    /// Orders and filters every column this way, now, and makes it the way new columns start.
+    pub fn set_listing_config(&self, config: ListingConfig) {
+        self.inner.set_config(config);
+    }
+
+    /// How the columns are ordered and filtered.
+    pub fn listing_config(&self) -> ListingConfig {
+        self.inner.config.get()
+    }
+
+    /// Makes every column this wide, now, and makes it the width new columns start with.
+    pub fn set_column_width(&self, width: i32) {
+        self.inner.set_column_width(width);
+    }
+
+    /// Calls `f` whenever the ordering or filter changes (also from a key press).
+    pub fn connect_listing_config_changed(&self, f: impl Fn(ListingConfig) + 'static) {
+        self.inner.view_listeners.borrow_mut().push(Rc::new(f));
+    }
+
     /// Calls `f` when the user asks for something to be done to a file.
     pub fn connect_action(&self, f: impl Fn(Action) + 'static) {
         *self.inner.actions.borrow_mut() = Some(Rc::new(f));
@@ -272,10 +307,8 @@ impl Inner {
         self.hide_preview();
         let index = self.slots.borrow().len();
         let column = Column::new();
-        let listing = Listing::new(ListingConfig {
-            show_hidden: self.show_hidden.get(),
-            ..ListingConfig::default()
-        });
+        column.set_width(self.column_width.get());
+        let listing = Listing::new(self.config.get());
         let select_first = Rc::new(Cell::new(false));
         let pending_select = Rc::new(RefCell::new(pending));
 
@@ -637,115 +670,78 @@ impl Inner {
         {
             return glib::Propagation::Proceed;
         }
-        let ctrl = state.contains(gdk::ModifierType::CONTROL_MASK);
-        let shift = state.contains(gdk::ModifierType::SHIFT_MASK);
-        if state.contains(gdk::ModifierType::ALT_MASK) {
-            match key {
-                gdk::Key::Left | gdk::Key::KP_Left => {
-                    self.go_back();
-                    return glib::Propagation::Stop;
-                }
-                gdk::Key::Right | gdk::Key::KP_Right => {
-                    self.go_forward();
-                    return glib::Propagation::Stop;
-                }
-                _ => {}
-            }
+        let accel = crate::keymap::accel_of(key, state);
+        let action = self.bindings.borrow().action_for(&accel);
+        if let Some(action) = action {
+            self.run_key_action(action);
+            return glib::Propagation::Stop;
         }
         if state.intersects(
-            gdk::ModifierType::ALT_MASK
+            gdk::ModifierType::CONTROL_MASK
+                | gdk::ModifierType::ALT_MASK
                 | gdk::ModifierType::SUPER_MASK
                 | gdk::ModifierType::META_MASK,
         ) {
             return glib::Propagation::Proceed;
         }
-        match key {
-            gdk::Key::F2 => {
-                self.begin_rename(self.active.get());
+        match key.to_unicode() {
+            Some(c) if !c.is_control() && !c.is_whitespace() => {
+                self.type_ahead(c);
                 glib::Propagation::Stop
             }
-            gdk::Key::Delete | gdk::Key::KP_Delete if !ctrl => {
-                self.delete_selected(shift);
-                glib::Propagation::Stop
+            _ => glib::Propagation::Proceed,
+        }
+    }
+
+    /// Does what a key binding asks for.
+    fn run_key_action(self: &Rc<Self>, action: KeyAction) {
+        let active = self.active.get();
+        match action {
+            KeyAction::ColumnNext => self.enter_selected(),
+            KeyAction::ColumnPrevious => self.focus_parent(),
+            KeyAction::Back => self.go_back(),
+            KeyAction::Forward => self.go_forward(),
+            // Opens every selected file; a folder is entered by selecting only it.
+            KeyAction::Open => {
+                let files: Vec<Entry> = self
+                    .selected_all(active)
+                    .into_iter()
+                    .filter(|e| !e.is_dir_like() && e.location.scheme() != Scheme::Trash)
+                    .collect();
+                if files.is_empty() {
+                    self.enter_selected();
+                }
+                for entry in files {
+                    self.act(Action::Open(entry));
+                }
             }
-            gdk::Key::Menu => {
-                self.keyboard_menu();
-                glib::Propagation::Stop
-            }
-            gdk::Key::F10 if shift => {
-                self.keyboard_menu();
-                glib::Propagation::Stop
-            }
-            gdk::Key::n | gdk::Key::N if ctrl && shift => {
+            KeyAction::Rename => self.begin_rename(active),
+            KeyAction::Trash => self.delete_selected(false),
+            KeyAction::DeletePermanently => self.delete_selected(true),
+            KeyAction::NewFolder | KeyAction::Paste => {
                 let dir = self.nav.borrow().place().current_dir().clone();
                 if dir.scheme() != Scheme::Trash {
-                    self.act(Action::NewFolder(dir));
+                    self.act(if action == KeyAction::Paste {
+                        Action::Paste(dir)
+                    } else {
+                        Action::NewFolder(dir)
+                    });
                 }
-                glib::Propagation::Stop
             }
-            gdk::Key::c | gdk::Key::C if ctrl && !shift => {
-                self.copy_selected(false);
-                glib::Propagation::Stop
-            }
-            gdk::Key::x | gdk::Key::X if ctrl && !shift => {
-                self.copy_selected(true);
-                glib::Propagation::Stop
-            }
-            gdk::Key::v | gdk::Key::V if ctrl && !shift => {
-                let dir = self.nav.borrow().place().current_dir().clone();
-                if dir.scheme() != Scheme::Trash {
-                    self.act(Action::Paste(dir));
-                }
-                glib::Propagation::Stop
-            }
-            gdk::Key::d | gdk::Key::D if ctrl && !shift => {
+            KeyAction::Copy => self.copy_selected(false),
+            KeyAction::Cut => self.copy_selected(true),
+            KeyAction::Duplicate => {
                 let entries: Vec<Entry> = self
-                    .selected_all(self.active.get())
+                    .selected_all(active)
                     .into_iter()
                     .filter(|e| e.location.scheme() != Scheme::Trash)
                     .collect();
                 if !entries.is_empty() {
                     self.act(Action::Duplicate(entries));
                 }
-                glib::Propagation::Stop
             }
-            // Enter opens every selected file. A folder is entered by selecting only it.
-            gdk::Key::Return | gdk::Key::KP_Enter
-                if !ctrl
-                    && self
-                        .selected_all(self.active.get())
-                        .iter()
-                        .any(|e| !e.is_dir_like() && e.location.scheme() != Scheme::Trash) =>
-            {
-                for entry in self.selected_all(self.active.get()) {
-                    if !entry.is_dir_like() && entry.location.scheme() != Scheme::Trash {
-                        self.act(Action::Open(entry));
-                    }
-                }
-                glib::Propagation::Stop
-            }
-            gdk::Key::Right | gdk::Key::KP_Right | gdk::Key::Return | gdk::Key::KP_Enter
-                if !ctrl =>
-            {
-                self.enter_selected();
-                glib::Propagation::Stop
-            }
-            gdk::Key::Left | gdk::Key::KP_Left if !ctrl => {
-                self.focus_parent();
-                glib::Propagation::Stop
-            }
-            gdk::Key::h | gdk::Key::H if ctrl => {
-                self.toggle_hidden();
-                glib::Propagation::Stop
-            }
-            _ if !ctrl => match key.to_unicode() {
-                Some(c) if !c.is_control() && !c.is_whitespace() => {
-                    self.type_ahead(c);
-                    glib::Propagation::Stop
-                }
-                _ => glib::Propagation::Proceed,
-            },
-            _ => glib::Propagation::Proceed,
+            KeyAction::ToggleHidden => self.toggle_hidden(),
+            KeyAction::ContextMenu => self.keyboard_menu(),
         }
     }
 
@@ -800,18 +796,38 @@ impl Inner {
 
     /// Ctrl+H: show or hide hidden files in every column.
     fn toggle_hidden(self: &Rc<Self>) {
-        let show = !self.show_hidden.get();
-        self.show_hidden.set(show);
-        tracing::debug!(show, "toggled hidden files");
+        let mut config = self.config.get();
+        config.show_hidden = !config.show_hidden;
+        self.set_config(config);
+    }
+
+    /// Changes how every column orders and filters, now.
+    fn set_config(self: &Rc<Self>, config: ListingConfig) {
+        if self.config.replace(config) == config {
+            return;
+        }
+        tracing::debug!(?config, "listing configuration changed");
         let mut index = 0;
         // Applying changes can close columns, so the count is re-read each time.
         while index < self.slots.borrow().len() {
             let listing = self.slots.borrow()[index].listing.clone();
-            let changes = listing.set_show_hidden(show);
+            let changes = listing.set_config(config);
             if !changes.is_empty() {
                 self.apply_listing_changes(index, changes);
             }
             index += 1;
+        }
+        let listeners: Vec<_> = self.view_listeners.borrow().clone();
+        for listener in listeners {
+            listener(config);
+        }
+    }
+
+    /// Makes every column this wide.
+    fn set_column_width(&self, width: i32) {
+        self.column_width.set(width);
+        for slot in self.slots.borrow().iter() {
+            slot.column.set_width(width);
         }
     }
 

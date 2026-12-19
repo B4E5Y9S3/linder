@@ -190,6 +190,13 @@ impl Column {
         }
     }
 
+    /// Makes the column this wide, within the limits dragging keeps to.
+    pub fn set_width(&self, width: i32) {
+        if let Some(content) = self.frame.first_child() {
+            content.set_width_request(width.clamp(MIN_WIDTH, MAX_WIDTH));
+        }
+    }
+
     /// Starts editing the name of `entry` in place.
     pub fn start_rename(
         &self,

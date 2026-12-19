@@ -82,3 +82,9 @@ headerbar.linder-toolbar {
 
 /* Renaming in place */
 entry.linder-rename { min-height: 0; padding: 0 4px; }
+
+/* Problems found in the settings file */
+.linder-banner {
+  background-color: alpha(@warning_color, 0.25);
+  padding: 6px 12px;
+}

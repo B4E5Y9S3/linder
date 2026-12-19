@@ -13,6 +13,8 @@ mod file_ops;
 mod i18n;
 mod icons;
 mod jobs_panel;
+mod keymap;
+mod live_prefs;
 mod logging;
 mod menu;
 mod pathbar;
@@ -20,6 +22,7 @@ mod pool;
 mod preview_pane;
 mod sidebar;
 mod style;
+mod view_menu;
 mod window;
 
 use std::process::ExitCode;

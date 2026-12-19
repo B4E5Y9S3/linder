@@ -8,20 +8,29 @@ use futures::StreamExt;
 use gtk4::glib;
 use gtk4::prelude::*;
 use linder_core::backend::Backend;
-use linder_core::{Location, Place, Scheme, Settings, paths};
+use linder_core::state::WindowState;
+use linder_core::{Issue, Location, Place, Scheme, State, paths, prefs};
 
 use crate::columns_view::ColumnsView;
 use crate::errors::message_for_eject;
 use crate::file_ops::FileOps;
 use crate::i18n::tr;
+use crate::live_prefs::LivePrefs;
 use crate::pathbar::{self, PathBar};
 use crate::sidebar::Sidebar;
+use crate::view_menu;
 
 const SIDEBAR_WIDTH: i32 = 210;
 
 /// Builds and presents a window showing the home directory.
-pub fn present(app: &gtk4::Application, backend: Rc<dyn Backend>, settings: Rc<RefCell<Settings>>) {
+pub fn present(
+    app: &gtk4::Application,
+    backend: Rc<dyn Backend>,
+    settings: Rc<RefCell<State>>,
+    live: LivePrefs,
+) {
     let view = ColumnsView::new(backend.clone(), Location::local(paths::home_dir()));
+    apply_prefs(&view, &live.get(), true);
     let sidebar = Sidebar::new();
     let pathbar = PathBar::new();
 
@@ -55,17 +64,23 @@ pub fn present(app: &gtk4::Application, backend: Rc<dyn Backend>, settings: Rc<R
         .shrink_start_child(false)
         .vexpand(true)
         .build();
+    let banner = Banner::new();
     let content = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    content.append(banner.widget());
     content.append(&paned);
     content.append(pathbar.widget());
 
+    let remembered = settings.borrow().window;
     let window = gtk4::ApplicationWindow::builder()
         .application(app)
         .title(tr("Linder"))
-        .default_width(1100)
-        .default_height(680)
+        .default_width(remembered.map_or(1100, |w| w.width))
+        .default_height(remembered.map_or(680, |w| w.height))
         .child(&content)
         .build();
+    if remembered.is_some_and(|w| w.maximized) {
+        window.maximize();
+    }
     window.set_titlebar(Some(&header));
 
     // Everything that mirrors where the user is.
@@ -135,23 +150,64 @@ pub fn present(app: &gtk4::Application, backend: Rc<dyn Backend>, settings: Rc<R
 
     wire_pins(&sidebar, &settings);
     wire_eject(&backend, &sidebar, &window);
-    let ops = FileOps::new(&backend, &view, &window, &sidebar, &settings);
+    let ops = FileOps::new(&backend, &view, &window, &sidebar, &settings, &live);
     view.connect_action({
         let ops = ops.clone();
         move |action| ops.handle(action)
     });
     header.pack_end(ops.jobs_button());
+    header.pack_end(&view_menu::build(&window, &view, {
+        let (ops, live) = (ops.clone(), live.clone());
+        move || open_settings_file(&ops, &live)
+    }));
     empty_trash.connect_clicked({
         let ops = ops.clone();
         move |_| ops.empty_trash()
     });
     load_sidebar_contents(&backend, &sidebar, &settings);
 
-    // The window owns the view: the closure lives as long as the window does.
+    // Changes to the settings file reach this window as they are saved.
+    live.connect_changed({
+        let weak = view.downgrade();
+        move |prefs, changes| {
+            if let Some(view) = weak.upgrade() {
+                if changes.view {
+                    apply_prefs(&view, prefs, false);
+                }
+                if changes.keys {
+                    view.set_bindings(prefs.keys.clone());
+                }
+            }
+        }
+    });
+    live.connect_issues({
+        let banner = banner.clone();
+        move |issues| banner.show_issues(issues)
+    });
+    banner.show_issues(&live.issues());
+
+    // The window owns the view: the closure lives as long as the window does. Closing also
+    // remembers how big the window was.
     let keep_alive = view.clone();
-    window.connect_close_request(move |_| {
-        let _ = &keep_alive;
-        glib::Propagation::Proceed
+    window.connect_close_request({
+        let settings = settings.clone();
+        move |window| {
+            let _ = &keep_alive;
+            let maximized = window.is_maximized();
+            let mut state = settings.borrow_mut();
+            let size = state.window.filter(|_| maximized);
+            // A maximized window keeps the size it had before, to come back to.
+            state.window = Some(size.map_or_else(
+                || WindowState {
+                    width: window.default_size().0,
+                    height: window.default_size().1,
+                    maximized,
+                },
+                |old| WindowState { maximized, ..old },
+            ));
+            save_state(&state);
+            glib::Propagation::Proceed
+        }
     });
 
     window.present();
@@ -166,20 +222,103 @@ fn toolbar_button(icon: &str, tooltip: &str) -> gtk4::Button {
 }
 
 /// Unpinning from the sidebar's context menu. Pinning is in the columns' menu.
-fn wire_pins(sidebar: &Sidebar, settings: &Rc<RefCell<Settings>>) {
+fn wire_pins(sidebar: &Sidebar, settings: &Rc<RefCell<State>>) {
     sidebar.connect_unpin({
         let (sidebar, settings) = (sidebar.clone(), settings.clone());
         move |location| {
             settings.borrow_mut().remove_pin(&location);
-            save_settings(&settings.borrow());
+            save_state(&settings.borrow());
             sidebar.set_pins(settings.borrow().pinned_locations());
         }
     });
 }
 
-pub fn save_settings(settings: &Settings) {
-    if let Err(error) = settings.save_to(&Settings::default_path()) {
-        tracing::warn!(kind = ?error.kind(), "could not save the settings");
+pub fn save_state(state: &State) {
+    if let Err(error) = state.save_to(&State::default_path()) {
+        tracing::warn!(kind = ?error.kind(), "could not save the state");
+    }
+}
+
+/// Applies the settings that decide how folders look and which keys do what. At start the view
+/// is told everything; on a reload only what changed is passed in.
+fn apply_prefs(view: &ColumnsView, prefs: &prefs::Prefs, all: bool) {
+    view.set_listing_config(prefs.view.listing_config());
+    view.set_column_width(prefs.view.column_width);
+    if all {
+        view.set_bindings(prefs.keys.clone());
+    }
+}
+
+/// "Settings File…": creates the file with every option commented out if it is missing, then
+/// opens it.
+fn open_settings_file(ops: &FileOps, live: &LivePrefs) {
+    let path = live.path();
+    if !path.exists() {
+        let created = path
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| {
+                use std::io::Write;
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(path)
+                    .and_then(|mut file| file.write_all(prefs::template().as_bytes()))
+            });
+        if let Err(error) = created {
+            tracing::warn!(kind = ?linder_core::CoreError::from(error).kind(), "could not create the settings file");
+        }
+    }
+    ops.open_location(&Location::local(path));
+}
+
+/// A strip at the top of the window that says what is wrong with the settings file.
+#[derive(Clone)]
+struct Banner {
+    root: gtk4::Box,
+    label: gtk4::Label,
+}
+
+impl Banner {
+    fn new() -> Self {
+        let label = gtk4::Label::builder()
+            .xalign(0.0)
+            .hexpand(true)
+            .wrap(true)
+            .selectable(false)
+            .build();
+        let dismiss = gtk4::Button::with_label(&tr("Dismiss"));
+        let root = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        root.add_css_class("linder-banner");
+        root.append(&label);
+        root.append(&dismiss);
+        root.set_visible(false);
+        dismiss.connect_clicked({
+            let root = root.clone();
+            move |_| root.set_visible(false)
+        });
+        Self { root, label }
+    }
+
+    fn widget(&self) -> &gtk4::Box {
+        &self.root
+    }
+
+    /// Shows the problems, or hides the banner if there are none.
+    fn show_issues(&self, issues: &[Issue]) {
+        if issues.is_empty() {
+            self.root.set_visible(false);
+            return;
+        }
+        let mut text = tr("There are problems in settings.toml:");
+        for issue in issues.iter().take(5) {
+            text.push_str(&format!("\n• {issue}"));
+        }
+        if issues.len() > 5 {
+            text.push_str(&format!("\n• … {} {}", issues.len() - 5, tr("more")));
+        }
+        self.label.set_text(&text);
+        self.root.set_visible(true);
     }
 }
 
@@ -206,7 +345,7 @@ fn wire_eject(backend: &Rc<dyn Backend>, sidebar: &Sidebar, window: &gtk4::Appli
 fn load_sidebar_contents(
     backend: &Rc<dyn Backend>,
     sidebar: &Sidebar,
-    settings: &Rc<RefCell<Settings>>,
+    settings: &Rc<RefCell<State>>,
 ) {
     sidebar.set_pins(settings.borrow().pinned_locations());
 
