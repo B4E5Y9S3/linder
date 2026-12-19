@@ -37,6 +37,7 @@ knows nothing about GIO's file/I-O side (it only uses GTK's own list-model types
 | `navigation` | Pure state machine: stack of columns, selection per column, symlink-cycle refusal by entry identity; back/forward history arrives in 0.0.3. Also `Place` and `History` (D-027). Owned by the app's `ColumnsView` (D-022). Toolkit-free and unit-tested. |
 | `typeahead` | `TypeAhead`: the type-to-select buffer with an injected clock; pairs with `Listing::find_prefix`. |
 | `prefs` | The settings the user edits: per-value validation, issues, diff, template (D-043, D-044). |
+| `tabs` | Which tab goes where: the index rules behind opening, closing and switching tabs. |
 | `keys` | Actions, accelerators and the checking of `[keys]`. |
 | `state` | What Linder remembers for itself: pins, window size. |
 | `transfer` | Copy and move trees: scan, conflicts, progress, per-item failures (D-039). |
@@ -54,7 +55,7 @@ knows nothing about GIO's file/I-O side (it only uses GTK's own list-model types
 `application` (GtkApplication, app ID, CLI args) · `window` · `toolbar` (Finder-style
 headerbar) · `sidebar` · `columns_view` (`ColumnsView`: owns `Navigation`, one loading/watching task per column, keyboard handling, preview placeholder) · `column`
 (a `GtkListView` over a `gio::ListStore<EntryObject>`, with a resize handle) · `preview_pane` · `tabs` · `ops_ui`
-· `preview_pane` (the preview column) · `pool` (decoding threads) · `style.css` (loaded by `style.rs`) · `icons` (bundled theme) · `sidebar` · `pathbar` · `menu` · `file_ops` (runs operations, menus, dialogs) · `jobs_panel` · `live_prefs` · `keymap` · `view_menu` · `conflict_dialog` · `file_clipboard` · `shortcuts` · `i18n` · `logging` (subscriber setup).
+· `preview_pane` (the preview column) · `pool` (decoding threads) · `style.css` (loaded by `style.rs`) · `icons` (bundled theme) · `sidebar` · `pathbar` · `menu` · `file_ops` (runs operations, menus, dialogs) · `jobs_panel` · `live_prefs` · `keymap` · `view_menu` · `tabs` · `conflict_dialog` · `file_clipboard` · `shortcuts` · `i18n` · `logging` (subscriber setup).
 
 The app also supplies the core with a **blocking-task pool** (trait object) for image
 decoding and similar. The core never spawns threads.
