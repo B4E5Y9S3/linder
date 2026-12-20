@@ -18,13 +18,15 @@ struct Tab {
 
 type Factory = Rc<dyn Fn(Location) -> ColumnsView>;
 type ViewListener = Rc<dyn Fn(&ColumnsView)>;
+/// Told which view was the last one when the last tab closes.
+type EmptyListener = Rc<dyn Fn(&ColumnsView)>;
 
 struct Inner {
     notebook: gtk4::Notebook,
     tabs: RefCell<Vec<Tab>>,
     factory: RefCell<Option<Factory>>,
     on_switch: RefCell<Vec<ViewListener>>,
-    on_empty: RefCell<Option<Rc<dyn Fn()>>>,
+    on_empty: RefCell<Option<EmptyListener>>,
     /// Set while tabs are added or removed, when the notebook's own switching must be ignored.
     quiet: Cell<bool>,
 }
@@ -111,8 +113,8 @@ impl Tabs {
         self.0.on_switch.borrow_mut().push(Rc::new(f));
     }
 
-    /// Called when the last tab has been closed.
-    pub fn connect_empty(&self, f: impl Fn() + 'static) {
+    /// Called when the last tab has been closed, with the view it had.
+    pub fn connect_empty(&self, f: impl Fn(&ColumnsView) + 'static) {
         *self.0.on_empty.borrow_mut() = Some(Rc::new(f));
     }
 
@@ -127,6 +129,11 @@ impl Tabs {
             .iter()
             .map(|t| t.view.clone())
             .collect()
+    }
+
+    /// The position of the active tab.
+    pub fn active_position(&self) -> Option<usize> {
+        self.active_index()
     }
 
     fn active_index(&self) -> Option<usize> {
@@ -214,6 +221,7 @@ impl Tabs {
             return;
         }
         let active = self.active_index().unwrap_or(0);
+        let closed_view = self.0.tabs.borrow().get(index).map(|t| t.view.clone());
         let next = tabs::active_after_close(len, index, active);
         self.0.quiet.set(true);
         self.0.tabs.borrow_mut().remove(index);
@@ -232,8 +240,8 @@ impl Tabs {
             }
             None => {
                 let on_empty = self.0.on_empty.borrow().clone();
-                if let Some(on_empty) = on_empty {
-                    on_empty();
+                if let (Some(on_empty), Some(view)) = (on_empty, closed_view) {
+                    on_empty(&view);
                 }
             }
         }

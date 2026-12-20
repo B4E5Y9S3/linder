@@ -8,6 +8,7 @@ use futures::StreamExt;
 use gtk4::glib;
 use gtk4::prelude::*;
 use linder_core::backend::Backend;
+use linder_core::session::{self, TabSnapshot};
 use linder_core::state::WindowState;
 use linder_core::{Action, Issue, ListingConfig, Location, Place, Scheme, State, paths, prefs};
 
@@ -222,9 +223,12 @@ pub fn present(
             view.focus_active();
         }
     });
+    // The last tab closing closes the window; what it showed is what the session keeps.
+    let last_closed: Rc<RefCell<Option<TabSnapshot>>> = Rc::default();
     tabs.connect_empty({
-        let window = window.downgrade();
-        move || {
+        let (window, last_closed) = (window.downgrade(), last_closed.clone());
+        move |view| {
+            *last_closed.borrow_mut() = Some(view.snapshot());
             if let Some(window) = window.upgrade() {
                 window.close();
             }
@@ -334,7 +338,7 @@ pub fn present(
     // remembers how big the window was.
     let keep_alive = tabs.clone();
     window.connect_close_request({
-        let settings = settings.clone();
+        let (settings, live) = (settings.clone(), live.clone());
         move |window| {
             let _ = &keep_alive;
             let maximized = window.is_maximized();
@@ -349,15 +353,59 @@ pub fn present(
                 },
                 |old| WindowState { maximized, ..old },
             ));
+            // The tabs come back next time, if the settings say so; otherwise none are kept.
+            let mut snapshots: Vec<TabSnapshot> = keep_alive
+                .views()
+                .iter()
+                .map(ColumnsView::snapshot)
+                .collect();
+            let mut active = keep_alive.active_position().unwrap_or(0);
+            if snapshots.is_empty() {
+                snapshots.extend(last_closed.borrow().clone());
+                active = 0;
+            }
+            state.session = if live.get().restore_session {
+                session::capture(&snapshots, active)
+            } else {
+                None
+            };
             save_state(&state);
             glib::Propagation::Proceed
         }
     });
 
-    tabs.add(Location::local(paths::home_dir()));
+    let restored = if live.get().restore_session {
+        settings.borrow().session.clone()
+    } else {
+        None
+    }
+    .map(|saved| session::restore(&saved))
+    .filter(|(tabs, _)| !tabs.is_empty());
+    let was_restored = restored.is_some();
+    match restored {
+        Some((saved_tabs, active)) => {
+            for saved in saved_tabs {
+                tabs.add(saved.place.root.clone());
+                if let Some(view) = tabs.active_view() {
+                    if !saved.place.path.is_empty() {
+                        view.go_to(saved.place.clone());
+                    }
+                    if let Some(selected) = saved.selected {
+                        view.reveal(saved.place.current_dir().clone(), selected, false);
+                    }
+                }
+            }
+            tabs.select(active);
+        }
+        None => tabs.add(Location::local(paths::home_dir())),
+    }
     window.present();
     if let Some(view) = tabs.active_view() {
-        view.focus_first();
+        if was_restored {
+            view.focus_active();
+        } else {
+            view.focus_first();
+        }
     }
     tracing::info!("window presented");
 }

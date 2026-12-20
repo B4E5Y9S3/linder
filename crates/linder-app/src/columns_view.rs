@@ -15,6 +15,7 @@ use futures::future::{AbortHandle, abortable};
 use gtk4::prelude::*;
 use gtk4::{gdk, glib};
 use linder_core::backend::{Backend, WatchEvent};
+use linder_core::session::TabSnapshot;
 use linder_core::{
     Action as KeyAction, Bindings, CoreError, Entry, History, Listing, ListingChange,
     ListingConfig, Location, NavChange, Navigation, Place, Scheme, TypeAhead, validate_name,
@@ -235,6 +236,19 @@ impl ColumnsView {
     /// Calls `f` whenever the place changes (and again when history changes).
     pub fn connect_place_changed(&self, f: impl Fn() + 'static) {
         self.inner.listeners.borrow_mut().push(Rc::new(f));
+    }
+
+    /// Where this view is and what is selected in its last column, for saving the session.
+    pub fn snapshot(&self) -> TabSnapshot {
+        let place = self.place();
+        let last = place.path.len();
+        let selected = self
+            .inner
+            .nav
+            .borrow()
+            .column(last)
+            .and_then(|c| c.selected().cloned());
+        TabSnapshot { place, selected }
     }
 
     /// Uses these key bindings from now on.
