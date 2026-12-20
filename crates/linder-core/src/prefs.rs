@@ -63,6 +63,18 @@ pub struct ViewPrefs {
     pub column_width: i32,
 }
 
+impl Default for Prefs {
+    fn default() -> Self {
+        Self {
+            view: ViewPrefs::default(),
+            icon_theme: IconTheme::default(),
+            terminal: None,
+            restore_session: true,
+            keys: Bindings::default(),
+        }
+    }
+}
+
 impl Default for ViewPrefs {
     fn default() -> Self {
         Self {
@@ -88,12 +100,14 @@ impl ViewPrefs {
 }
 
 /// Everything in `settings.toml`.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Prefs {
     pub view: ViewPrefs,
     pub icon_theme: IconTheme,
     /// The terminal command, if set (it may carry arguments).
     pub terminal: Option<String>,
+    /// Bring the tabs back at the next start (D-046).
+    pub restore_session: bool,
     pub keys: Bindings,
 }
 
@@ -186,6 +200,7 @@ pub fn parse(text: &str, previous: Option<&Prefs>) -> Loaded {
             "view" => read_view(value, &mut prefs.view, &mut issues),
             "appearance" => read_appearance(value, &mut prefs, &mut issues),
             "terminal" => read_terminal(value, &mut prefs, &mut issues),
+            "session" => read_session(value, &mut prefs, &mut issues),
             "keys" => read_keys(value, &mut prefs, previous, &mut issues),
             // Older versions kept the pinned folders here; they live in the state file now.
             "sidebar" => {}
@@ -292,6 +307,20 @@ fn read_terminal(value: &Value, prefs: &mut Prefs, issues: &mut Vec<Issue>) {
     }
 }
 
+fn read_session(value: &Value, prefs: &mut Prefs, issues: &mut Vec<Issue>) {
+    let Some(table) = section("session", value, issues) else {
+        return;
+    };
+    for (key, value) in table {
+        let path = format!("session.{key}");
+        match (key.as_str(), value.as_bool()) {
+            ("restore", Some(on)) => prefs.restore_session = on,
+            ("restore", None) => issues.push(Issue::new(path, "use true or false (default: true)")),
+            _ => issues.push(Issue::new(path, "unknown setting (ignored)")),
+        }
+    }
+}
+
 fn read_keys(value: &Value, prefs: &mut Prefs, previous: Option<&Prefs>, issues: &mut Vec<Issue>) {
     let Some(table) = section("keys", value, issues) else {
         return;
@@ -358,6 +387,7 @@ pub fn template() -> String {
     text.push_str(
         "[appearance]\n# icon_theme = \"bundled\"    # bundled (WhiteSur) or system\n\n\
          [terminal]\n# command = \"kitty\"          # used by Open in Terminal; arguments are allowed\n\n\
+         [session]\n# restore = true            # bring the tabs back at the next start\n\n\
          [keys]\n# Each action takes a key or a list of keys, like \"<Ctrl>r\" or [\"F2\", \"<Ctrl>r\"].\n\
          # Up, Down and type-ahead are not configurable. Wrong or clashing keys leave the bindings as they were.\n",
     );

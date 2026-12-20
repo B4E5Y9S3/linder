@@ -25,6 +25,30 @@ pub struct State {
     pub sidebar: SidebarState,
     /// How big the window was when it was closed.
     pub window: Option<WindowState>,
+    /// The tabs of the last window that was closed (D-046).
+    pub session: Option<SessionState>,
+}
+
+/// Most tabs a saved session keeps.
+pub const MAX_SESSION_TABS: usize = 50;
+
+/// The tabs a window had.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SessionState {
+    pub tabs: Vec<TabState>,
+    /// Which tab was active.
+    pub active: usize,
+}
+
+/// One tab: the folders of its columns (the first one, then the folders opened after it) and
+/// the selected file of the last column, if any.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TabState {
+    pub root: String,
+    pub path: Vec<String>,
+    pub selected: Option<String>,
 }
 
 /// The size of the window, in pixels.
@@ -33,6 +57,25 @@ pub struct WindowState {
     pub width: i32,
     pub height: i32,
     pub maximized: bool,
+}
+
+impl SessionState {
+    /// Drops what cannot be trusted: relative paths, too many tabs, an active tab that does
+    /// not exist. `None` if nothing is left.
+    fn sanitized(mut self) -> Option<SessionState> {
+        let absolute = |p: &str| p.starts_with('/');
+        self.tabs
+            .retain(|t| absolute(&t.root) && t.path.iter().all(|p| absolute(p)));
+        self.tabs.truncate(MAX_SESSION_TABS);
+        for tab in &mut self.tabs {
+            tab.selected = tab.selected.take().filter(|p| absolute(p));
+        }
+        if self.tabs.is_empty() {
+            return None;
+        }
+        self.active = self.active.min(self.tabs.len() - 1);
+        Some(self)
+    }
 }
 
 /// What the sidebar remembers.
@@ -90,6 +133,7 @@ impl State {
         match toml::from_str::<State>(&text) {
             Ok(mut state) => {
                 // A nonsense size is forgotten rather than trusted.
+                state.session = state.session.take().and_then(SessionState::sanitized);
                 state.window = state.window.filter(|w| {
                     (200..=20_000).contains(&w.width) && (200..=20_000).contains(&w.height)
                 });
@@ -217,6 +261,36 @@ mod tests {
         assert_eq!(State::load_from(&path), State::default());
         assert!(!path.exists());
         assert!(dir.path().join("state.toml.bad").exists());
+    }
+
+    #[test]
+    fn a_session_is_kept_and_untrustworthy_parts_are_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.toml");
+        let tab = |root: &str| TabState {
+            root: root.into(),
+            path: vec![format!("{root}/x")],
+            selected: Some(format!("{root}/x/f")),
+        };
+        let s = State {
+            session: Some(SessionState {
+                tabs: vec![tab("/a"), tab("/b")],
+                active: 1,
+            }),
+            ..State::default()
+        };
+        s.save_to(&path).unwrap();
+        assert_eq!(State::load_from(&path), s);
+        // Relative paths are dropped, the active tab is kept in range, and nothing left means no session.
+        std::fs::write(
+            &path,
+            "[session]\nactive = 9\n[[session.tabs]]\nroot = \"/a\"\n[[session.tabs]]\nroot = \"rel\"\n",
+        )
+        .unwrap();
+        let loaded = State::load_from(&path).session.unwrap();
+        assert_eq!((loaded.tabs.len(), loaded.active), (1, 0));
+        std::fs::write(&path, "[[session.tabs]]\nroot = \"nope\"\n").unwrap();
+        assert_eq!(State::load_from(&path).session, None);
     }
 
     #[test]
