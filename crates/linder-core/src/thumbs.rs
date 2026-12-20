@@ -159,12 +159,16 @@ fn to_rgba(data: &[u8], color: png::ColorType) -> Option<Vec<u8>> {
     let out = match color {
         Rgba => data.to_vec(),
         Rgb => data
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .flat_map(|p| [p[0], p[1], p[2], 255])
             .collect(),
         Grayscale => data.iter().flat_map(|&g| [g, g, g, 255]).collect(),
         GrayscaleAlpha => data
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .flat_map(|p| [p[0], p[0], p[0], p[1]])
             .collect(),
         // `EXPAND` turns indexed images into RGB(A), so this does not happen.

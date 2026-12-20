@@ -5,6 +5,7 @@ members = ["crates/linder-core", "crates/linder-app"]
 [workspace.package]
 version = "0.0.9"
 edition = "2024"
+rust-version = "1.88"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/B4E5Y9S3/linder"
 publish = false
