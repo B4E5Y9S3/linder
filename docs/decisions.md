@@ -228,3 +228,8 @@ A syntax error means all defaults at startup but, during a live reload, the last
 
 ## D-045 · View options are for the session · Accepted · 2026-12-18
 Sort By, Descending, Folders First and Show Hidden in the header apply to the window until it closes. `settings.toml` holds the defaults.
+
+## D-046 · Session restore · Accepted · 2026-12-20
+When a window closes, its tabs (each one's columns and the selected file) are written to `state.toml`; at the next start they come back, if
+`[session] restore` is on (the default). Folders that are gone fall back to the nearest folder above them that exists. Written only at close,
+so a crash loses the session. The last window closed wins.

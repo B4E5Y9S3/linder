@@ -14,6 +14,7 @@ leaves the settings in use as they are (at startup: the defaults).
 | `[view] show_hidden` | `true`, `false` | `false` |
 | `[view] column_width` | 160 to 600 | `240` |
 | `[appearance] icon_theme` | `"bundled"` (WhiteSur), `"system"` | `"bundled"` |
+| `[session] restore` | `true`, `false` | `true` |
 | `[terminal] command` | a command, arguments allowed | none: `$LINDER_TERMINAL`, this, `$TERMINAL`, then a search of `PATH` |
 
 The view options in the header (Sort By, Descending, Folders First, Show Hidden Files) change the window until it
@@ -53,5 +54,6 @@ Up, Down, type-ahead and the keys of the selection (Shift+arrows, Ctrl+A) belong
 
 ## What Linder writes
 
-`state.toml` in `$XDG_STATE_HOME/io.github.B4E5Y9S3.Linder/`: the pinned folders and the window size and maximized state.
+`state.toml` in `$XDG_STATE_HOME/io.github.B4E5Y9S3.Linder/`: the pinned folders, the window size and maximized state, and the tabs of the
+last window you closed (each tab's open columns and selected file) for `[session] restore`. It is written when pins change and when a window closes.
 The pins of an older `settings.toml` are copied there once.

@@ -37,6 +37,7 @@ knows nothing about GIO's file/I-O side (it only uses GTK's own list-model types
 | `navigation` | Pure state machine: stack of columns, selection per column, symlink-cycle refusal by entry identity; back/forward history arrives in 0.0.3. Also `Place` and `History` (D-027). Owned by the app's `ColumnsView` (D-022). Toolkit-free and unit-tested. |
 | `typeahead` | `TypeAhead`: the type-to-select buffer with an injected clock; pairs with `Listing::find_prefix`. |
 | `prefs` | The settings the user edits: per-value validation, issues, diff, template (D-043, D-044). |
+| `session` | Saving a window's tabs and bringing them back (D-046). |
 | `tabs` | Which tab goes where: the index rules behind opening, closing and switching tabs. |
 | `keys` | Actions, accelerators and the checking of `[keys]`. |
 | `state` | What Linder remembers for itself: pins, window size. |
