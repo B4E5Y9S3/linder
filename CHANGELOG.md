@@ -5,6 +5,13 @@ Versioning: Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.0.9] - 2026-12-20
+
+### Features
+
+- **core:** Add the session state, capture and restore, and the restore setting
+- **app:** Bring the tabs and open folders back at the next start
+
 ### Bug Fixes
 
 - **app:** Show long folder names on tabs instead of just an ellipsis
