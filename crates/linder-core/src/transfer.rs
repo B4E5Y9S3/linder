@@ -384,14 +384,13 @@ impl Runner<'_> {
         .boxed_local()
     }
 
-    async fn file(
+    /// Copies one file, deleting it again if the job is cancelled half way.
+    async fn copy_file(
         &self,
         src: &Entry,
         dst: &Location,
         overwrite: bool,
-        weight: (u64, u64),
-        dest_dir: &Location,
-    ) -> Result<bool, CoreError> {
+    ) -> Result<(), CoreError> {
         // Replacing goes through a temporary file, so only a new file can be left half done.
         *self.partial.borrow_mut() = (!overwrite).then(|| dst.clone());
         let bytes = {
@@ -406,6 +405,38 @@ impl Runner<'_> {
             .copy_item(&src.location, dst, overwrite, bytes)
             .await;
         *self.partial.borrow_mut() = None;
+        copied
+    }
+
+    async fn file(
+        &self,
+        src: &Entry,
+        dst: &Location,
+        overwrite: bool,
+        weight: (u64, u64),
+        dest_dir: &Location,
+    ) -> Result<bool, CoreError> {
+        let mut dst = dst.clone();
+        let mut copied = self.copy_file(src, &dst, overwrite).await;
+        if copied == Err(CoreError::AlreadyExists)
+            && !overwrite
+            && let Some(name) = src.location.file_name()
+        {
+            // Something the lookup could not see is in the way, such as a broken link. It is a
+            // conflict like any other.
+            let hidden = Entry::new(dst.clone(), EntryKind::File);
+            match self.decide(src, &hidden, dest_dir).await? {
+                Choice::Skip | Choice::Cancel => {
+                    self.add_done(weight);
+                    return Ok(false);
+                }
+                Choice::KeepBoth => {
+                    dst = self.free_name(dest_dir, name, false).await;
+                    copied = self.copy_file(src, &dst, false).await;
+                }
+                Choice::Replace => copied = self.copy_file(src, &dst, true).await,
+            }
+        }
         if let Err(error) = copied {
             self.add_done((0, weight.1));
             self.fail(&src.location, dest_dir, error)?;

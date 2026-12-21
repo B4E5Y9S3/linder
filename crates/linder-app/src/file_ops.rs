@@ -251,6 +251,7 @@ impl FileOps {
                     view.reveal(parent.clone(), made, true);
                 }
                 (Operation::Rename { item, .. }, Outcome::At(now)) => {
+                    self.follow_pins(item, &now);
                     if let Some(dir) = item.parent() {
                         view.reveal(dir, now, false);
                     }
@@ -663,6 +664,15 @@ impl FileOps {
             ops.open_terminal(&dir);
         }));
         items
+    }
+
+    /// A pinned folder that was renamed (or one inside it) keeps pointing at it.
+    fn follow_pins(&self, old: &Location, new: &Location) {
+        let mut state = self.0.settings.borrow_mut();
+        if state.replace_pins(old, new) {
+            save_state(&state);
+            self.0.sidebar.set_pins(state.pinned_locations());
+        }
     }
 
     fn toggle_pin(&self, location: &Location) {

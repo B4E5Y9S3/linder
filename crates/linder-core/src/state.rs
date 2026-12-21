@@ -186,6 +186,28 @@ impl State {
         }
     }
 
+    /// Follows a renamed or moved folder: pins at `old`, or below it, now point at `new`. Returns
+    /// whether any pin changed.
+    pub fn replace_pins(&mut self, old: &Location, new: &Location) -> bool {
+        let (Some(old), Some(new)) = (pin_string(old), pin_string(new)) else {
+            return false;
+        };
+        let mut changed = false;
+        for pin in &mut self.sidebar.pins {
+            let rest = if *pin == old {
+                Some("")
+            } else {
+                pin.strip_prefix(&format!("{old}/"))
+                    .map(|_| &pin[old.len()..])
+            };
+            if let Some(rest) = rest {
+                *pin = format!("{new}{rest}");
+                changed = true;
+            }
+        }
+        changed
+    }
+
     /// Unpins a folder. Returns whether it was pinned.
     pub fn remove_pin(&mut self, location: &Location) -> bool {
         let Some(pin) = pin_string(location) else {
@@ -261,6 +283,20 @@ mod tests {
         assert_eq!(State::load_from(&path), State::default());
         assert!(!path.exists());
         assert!(dir.path().join("state.toml.bad").exists());
+    }
+
+    #[test]
+    fn pins_follow_a_renamed_folder_and_the_folders_below_it() {
+        let mut state = State::default();
+        for p in ["/a/old", "/a/old/sub", "/a/older", "/b"] {
+            assert!(state.add_pin(&Location::local(p)));
+        }
+        assert!(state.replace_pins(&Location::local("/a/old"), &Location::local("/a/new")));
+        assert_eq!(
+            state.sidebar.pins,
+            ["/a/new", "/a/new/sub", "/a/older", "/b"]
+        );
+        assert!(!state.replace_pins(&Location::local("/nothing"), &Location::local("/x")));
     }
 
     #[test]

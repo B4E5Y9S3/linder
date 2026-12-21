@@ -959,3 +959,44 @@ fn cancelling_a_real_copy_leaves_nothing_behind() {
         assert!(big.exists());
     });
 }
+
+/// A broken link where the copy should go is something in the way, not nothing.
+#[cfg(feature = "backend-gio")]
+#[test]
+fn a_broken_link_at_the_destination_is_a_conflict() {
+    in_context(|| {
+        for (choice, expect) in [(Choice::Skip, "link:missing"), (Choice::Replace, "file:5")] {
+            let mut world = DiskWorld::new();
+            world.add_file(Path::new("src/f"), 5);
+            world.add_dir(Path::new("dst"));
+            world.add_symlink(Path::new("dst/f"), Path::new("missing"));
+            let root = world.root();
+            let items = vec![Item {
+                src: root.child(OsStr::new("src/f")),
+                dest_dir: root.child(OsStr::new("dst")),
+            }];
+            assert_eq!(
+                run_transfer(&world, Mode::Copy, items, Some(always(choice))),
+                Ok(Outcome::Done)
+            );
+            let tree = snapshot(&*world.lister(), &root.child(OsStr::new("dst")));
+            assert_eq!(tree["f"], expect, "{choice:?}");
+        }
+        // Keeping both leaves the link and adds a copy.
+        let mut world = DiskWorld::new();
+        world.add_file(Path::new("src/f"), 5);
+        world.add_dir(Path::new("dst"));
+        world.add_symlink(Path::new("dst/f"), Path::new("missing"));
+        let root = world.root();
+        let items = vec![Item {
+            src: root.child(OsStr::new("src/f")),
+            dest_dir: root.child(OsStr::new("dst")),
+        }];
+        run_transfer(&world, Mode::Copy, items, Some(always(Choice::KeepBoth))).unwrap();
+        let tree = snapshot(&*world.lister(), &root.child(OsStr::new("dst")));
+        assert_eq!(
+            (tree["f"].as_str(), tree["f copy"].as_str()),
+            ("link:missing", "file:5")
+        );
+    });
+}
