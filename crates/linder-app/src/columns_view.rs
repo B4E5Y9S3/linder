@@ -327,6 +327,11 @@ impl Inner {
         let index = self.slots.borrow().len();
         let column = Column::new();
         column.set_width(self.column_width.get());
+        column.set_accessible_name(&format!(
+            "{} {}",
+            tr("Contents of"),
+            crate::pathbar::describe(&dir).1
+        ));
         let listing = Listing::new(self.config.get());
         let select_first = Rc::new(Cell::new(false));
         let pending_select = Rc::new(RefCell::new(pending));
@@ -789,7 +794,8 @@ impl Inner {
             | KeyAction::CloseTab
             | KeyAction::NextTab
             | KeyAction::PreviousTab
-            | KeyAction::GoToTab(_) => {}
+            | KeyAction::GoToTab(_)
+            | KeyAction::SwitchPane => {}
         }
     }
 

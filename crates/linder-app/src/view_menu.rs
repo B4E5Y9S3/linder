@@ -122,6 +122,7 @@ pub fn build(
         .tooltip_text(tr("View Options"))
         .menu_model(&menu)
         .build();
+    crate::a11y::label(&button, &tr("View Options"));
     (button, show)
 }
 

@@ -23,6 +23,7 @@ impl PathBar {
     /// Creates an empty path bar.
     pub fn new() -> Self {
         let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+        crate::a11y::label(&row, &crate::i18n::tr("Location"));
         let root = gtk4::ScrolledWindow::builder()
             .child(&row)
             .hscrollbar_policy(gtk4::PolicyType::External)

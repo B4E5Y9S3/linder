@@ -385,6 +385,11 @@ impl Column {
     }
 
     /// Moves keyboard focus into the list.
+    /// Names the column for screen readers, after the folder it shows.
+    pub fn set_accessible_name(&self, name: &str) {
+        crate::a11y::label(&self.list, name);
+    }
+
     pub fn focus(&self) {
         self.list.grab_focus();
     }

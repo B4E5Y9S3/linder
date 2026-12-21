@@ -63,6 +63,7 @@ pub fn present(
     let add_tab = gtk4::Button::from_icon_name("list-add-symbolic");
     add_tab.add_css_class("flat");
     add_tab.set_tooltip_text(Some(&tr("New Tab")));
+    crate::a11y::label(&add_tab, &tr("New Tab"));
     tabs.set_add_button(&add_tab);
 
     let paned = gtk4::Paned::builder()
@@ -283,7 +284,7 @@ pub fn present(
     let keys = gtk4::EventControllerKey::new();
     keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
     keys.connect_key_pressed({
-        let (tabs, bindings) = (tabs.downgrade(), bindings.clone());
+        let (tabs, bindings, sidebar) = (tabs.downgrade(), bindings.clone(), sidebar.clone());
         move |controller, key, _, state| {
             // A text field being edited gets every key.
             let typing = controller
@@ -302,6 +303,16 @@ pub fn present(
                 Some(Action::NextTab) => tabs.step(1),
                 Some(Action::PreviousTab) => tabs.step(-1),
                 Some(Action::GoToTab(n)) => tabs.go_to(n),
+                // F6 moves between the two halves of the window.
+                Some(Action::SwitchPane) => {
+                    if sidebar.has_focus() {
+                        if let Some(view) = tabs.active_view() {
+                            view.focus_active();
+                        }
+                    } else {
+                        sidebar.focus();
+                    }
+                }
                 _ => return glib::Propagation::Proceed,
             }
             glib::Propagation::Stop
@@ -437,6 +448,7 @@ fn new_tab_here(tabs: &Tabs) {
 fn toolbar_button(icon: &str, tooltip: &str) -> gtk4::Button {
     let button = gtk4::Button::from_icon_name(icon);
     button.set_tooltip_text(Some(tooltip));
+    crate::a11y::label(&button, tooltip);
     button
 }
 
@@ -499,6 +511,7 @@ impl Banner {
         let dismiss = gtk4::Button::with_label(&tr("Dismiss"));
         let root = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
         root.add_css_class("linder-banner");
+        crate::a11y::label(&root, &tr("Problems in settings.toml"));
         root.append(&label);
         root.append(&dismiss);
         root.set_visible(false);

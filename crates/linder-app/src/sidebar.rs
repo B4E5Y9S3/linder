@@ -49,6 +49,7 @@ impl Sidebar {
         let list = gtk4::ListBox::builder()
             .selection_mode(gtk4::SelectionMode::Single)
             .build();
+        crate::a11y::label(&list, &tr("Sidebar"));
         let root = gtk4::ScrolledWindow::builder()
             .child(&list)
             .hscrollbar_policy(gtk4::PolicyType::Never)
@@ -117,6 +118,26 @@ impl Sidebar {
         self.select_current();
     }
 
+    /// Moves keyboard focus to the sidebar: to the row of the current place if it has one.
+    pub fn focus(&self) {
+        match self.inner.list.selected_row() {
+            Some(row) => {
+                row.grab_focus();
+            }
+            None => {
+                self.inner.list.grab_focus();
+            }
+        }
+    }
+
+    /// Whether the keyboard focus is somewhere in the sidebar.
+    pub fn has_focus(&self) -> bool {
+        self.inner
+            .root
+            .state_flags()
+            .contains(gtk4::StateFlags::FOCUS_WITHIN)
+    }
+
     /// Calls `f` when the user opens a row.
     pub fn connect_open(&self, f: impl Fn(Location) + 'static) {
         *self.inner.on_open.borrow_mut() = Some(Rc::new(f));
@@ -180,7 +201,9 @@ impl Sidebar {
             None,
         );
         for volume in &state.volumes {
-            let eject = volume.can_eject.then(|| self.eject_button(&volume.id));
+            let eject = volume
+                .can_eject
+                .then(|| self.eject_button(&volume.id, &volume.name));
             self.add_row_with_themed_icon(&mut targets, volume, eject);
         }
         self.add_row(
@@ -258,12 +281,13 @@ impl Sidebar {
         row
     }
 
-    fn eject_button(&self, id: &str) -> gtk4::Widget {
+    fn eject_button(&self, id: &str, name: &str) -> gtk4::Widget {
         let button = gtk4::Button::from_icon_name("media-eject-symbolic");
         button.add_css_class("flat");
         button.add_css_class("eject");
         button.set_valign(gtk4::Align::Center);
         button.set_tooltip_text(Some(&tr("Eject")));
+        crate::a11y::label(&button, &format!("{} {name}", tr("Eject")));
         let weak = Rc::downgrade(&self.inner);
         let id = id.to_owned();
         button.connect_clicked(move |_| {
@@ -277,25 +301,45 @@ impl Sidebar {
     }
 
     fn attach_unpin_menu(&self, row: &gtk4::ListBoxRow, pin: Location) {
-        let click = gtk4::GestureClick::builder().button(3).build();
         let weak = Rc::downgrade(&self.inner);
         let row_widget: gtk4::Widget = row.clone().upcast();
-        click.connect_pressed(move |gesture, _, x, y| {
-            gesture.set_state(gtk4::EventSequenceState::Claimed);
+        // The same menu for the mouse and the keyboard.
+        let show = Rc::new(move |x: f64, y: f64| {
             let (weak, pin) = (weak.clone(), pin.clone());
-            let remove = menu::Item::action(tr("Remove from Sidebar"), {
-                let (weak, pin) = (weak.clone(), pin.clone());
-                move || {
-                    let Some(inner) = weak.upgrade() else { return };
-                    let handler = inner.on_unpin.borrow().clone();
-                    if let Some(handler) = handler {
-                        handler(pin.clone());
-                    }
+            let remove = menu::Item::action(tr("Remove from Sidebar"), move || {
+                let Some(inner) = weak.upgrade() else { return };
+                let handler = inner.on_unpin.borrow().clone();
+                if let Some(handler) = handler {
+                    handler(pin.clone());
                 }
             });
             menu::show(&row_widget, x, y, vec![remove]);
         });
+        let click = gtk4::GestureClick::builder().button(3).build();
+        click.connect_pressed({
+            let show = show.clone();
+            move |gesture, _, x, y| {
+                gesture.set_state(gtk4::EventSequenceState::Claimed);
+                show(x, y);
+            }
+        });
         row.add_controller(click);
+        // Menu key and Shift+F10, as in the columns.
+        let keys = gtk4::EventControllerKey::new();
+        keys.connect_key_pressed(move |_, key, _, state| {
+            let menu_key = key == gtk4::gdk::Key::Menu
+                || (key == gtk4::gdk::Key::F10
+                    && state.contains(gtk4::gdk::ModifierType::SHIFT_MASK));
+            if menu_key {
+                show(24.0, 20.0);
+            }
+            if menu_key {
+                gtk4::glib::Propagation::Stop
+            } else {
+                gtk4::glib::Propagation::Proceed
+            }
+        });
+        row.add_controller(keys);
     }
 
     fn select_current(&self) {

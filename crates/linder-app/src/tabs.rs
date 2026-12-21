@@ -186,6 +186,7 @@ impl Tabs {
         close.add_css_class("flat");
         close.add_css_class("circular");
         close.set_tooltip_text(Some(&tr("Close Tab")));
+        crate::a11y::label(&close, &tr("Close Tab"));
         let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
         row.append(label);
         row.append(&close);

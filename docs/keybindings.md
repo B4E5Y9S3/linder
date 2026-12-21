@@ -15,6 +15,7 @@ Finder-inspired, adapted to Linux (D-015, D-025). Every action here except the l
 | Ctrl+T / Ctrl+W | New tab / close tab |
 | Ctrl+Tab, Ctrl+PageDown / Ctrl+Shift+Tab, Ctrl+PageUp | Next / previous tab |
 | Alt+1 to Alt+9 | Go to tab 1 to 9 |
+| F6 | Move focus between the sidebar and the columns |
 | Shift+click, Ctrl+click, Shift+arrows, Ctrl+A | Select several items in a column |
 | Delete | Move to the Trash (in the Trash: delete immediately, after asking) |
 | Shift+Delete | Delete immediately, after asking |

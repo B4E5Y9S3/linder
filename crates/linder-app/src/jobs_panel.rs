@@ -63,6 +63,7 @@ impl JobsPanel {
             .visible(false)
             .tooltip_text(tr("Progress"))
             .build();
+        crate::a11y::label(&button, &tr("Progress of copies, moves and deletions"));
         Self(Rc::new(Inner {
             button,
             summary,
@@ -93,6 +94,7 @@ impl JobsPanel {
         let cancel = gtk4::Button::from_icon_name("process-stop-symbolic");
         cancel.add_css_class("flat");
         cancel.set_tooltip_text(Some(&tr("Cancel")));
+        crate::a11y::label(&cancel, &format!("{} {title}", tr("Cancel")));
         cancel.connect_clicked(move |_| on_cancel());
         let top = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
         top.append(&heading);
