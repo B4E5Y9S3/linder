@@ -5,6 +5,28 @@ Versioning: Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-20
+
+First early release: no new features, only fixes, speed, integration and documentation.
+
+### Features
+
+- **app:** Open folders and files named on the command line, and a second launch opens a window in the running instance
+- **app:** Add a desktop entry, an app icon and `make install`
+- **app:** Add the `switch_pane` action (F6) and a keyboard menu for sidebar items
+
+### Bug Fixes
+
+- **core:** A broken link at a copy destination is a conflict, not a failure
+- **core:** Pinned folders follow a renamed folder
+- **core:** Fix the Clippy lint that failed CI on newer Rust and declare the minimum Rust version
+- **app:** Load large folders faster (the first rows appear in 80 ms for 100,000 files)
+- **app:** Give icon-only buttons, lists and columns names for screen readers
+
+### Documentation
+
+- README with install steps and screenshots, known issues, performance numbers and an accessibility checklist
+
 ## [0.0.9] - 2026-12-20
 
 ### Features
