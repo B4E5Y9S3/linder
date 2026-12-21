@@ -233,3 +233,19 @@ Sort By, Descending, Folders First and Show Hidden in the header apply to the wi
 When a window closes, its tabs (each one's columns and the selected file) are written to `state.toml`; at the next start they come back, if
 `[session] restore` is on (the default). Folders that are gone fall back to the nearest folder above them that exists. Written only at close,
 so a crash loses the session. The last window closed wins.
+
+## D-047 · Command line and a second launch · Accepted · 2026-12-20
+`linder [PATH | file:// URI]...`: a folder opens in a tab, a file opens its folder with the file selected, a path that does not exist is skipped
+with a log line. Each launch makes one new window with a tab per path. A second `linder` while one runs opens its new window in the
+running instance (GTK application, `HANDLES_OPEN`), not a tab in the existing window. A launch with paths does not restore the session.
+
+## D-048 · Names for screen readers · Accepted · 2026-12-20
+Icon-only widgets and the lists get explicit accessible labels (`a11y::label`); tooltips alone are not relied on. Each folder column is
+named "Contents of <folder>".
+
+## D-049 · Batches of new rows in small lists · Accepted · 2026-12-20
+A listing batch of 8 or more new rows, in a list of up to 20,000 rows, is applied as one change to the list model instead of one per row.
+
+## D-050 · Rust version and CI · Accepted · 2026-12-20
+The workspace declares `rust-version = "1.88"`. CI follows the current stable Rust on purpose, to meet new lints early; when a new Clippy
+lint fails CI after a Rust release, it is fixed in code, not silenced.

@@ -8,6 +8,10 @@
 | [decisions.md](decisions.md) | Append-only decision log (ADR style). Settled choices and why |
 | [conventions.md](conventions.md) | Git, commits, versioning, errors, logging, i18n, CI, testing |
 | [dependencies.md](dependencies.md) | Every crate we use and why |
+| [settings.md](settings.md) | Every setting and key action, with defaults |
+| [known-issues.md](known-issues.md) | What is rough, missing or untried as of the latest release |
+| [performance.md](performance.md) | Large-folder measurements and targets |
+| [accessibility-checklist.md](accessibility-checklist.md) | Keyboard walkthrough and the Orca checks |
 | [steps/](steps/) | One doc per roadmap step: scope, acceptance criteria, discoveries |
 
 ## Rules for these docs

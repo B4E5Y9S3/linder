@@ -14,7 +14,7 @@ mutation starts only after the read-only half is solid.
 | 0.0.7 | Validated settings with live reload, configurable keys, sort and view options, window size | done (verified by owner) | [steps/0.0.7-settings-and-keys.md](steps/0.0.7-settings-and-keys.md) |
 | 0.0.8 | Tabs | done (verified by owner) | [steps/0.0.8-tabs.md](steps/0.0.8-tabs.md) |
 | 0.0.9 | Session restore: tabs and open folders come back, switchable in settings | done (verified by owner) | [steps/0.0.9-session-restore.md](steps/0.0.9-session-restore.md) |
-| 0.1.0 | Polish and bug-fix release (no new features) | planned | [steps/0.1.0-early-release.md](steps/0.1.0-early-release.md) |
+| 0.1.0 | Polish and bug-fix release (no new features) | built, awaiting owner verification | [steps/0.1.0-early-release.md](steps/0.1.0-early-release.md) |
 
 ## After 0.1.0 (not scheduled)
 Quick Look (0.2.0 target), `FileManager1` D-Bus interface, more preview providers (text, PDF,
