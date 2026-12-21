@@ -36,7 +36,10 @@ const USAGE: &str = "\
 Linder: a Miller-columns file manager for Linux
 
 USAGE:
-    linder [OPTIONS]
+    linder [OPTIONS] [PATH | file:// URI]...
+
+A folder opens in a tab, a file opens its folder with the file selected.
+If Linder is already running, a new window opens there.
 
 OPTIONS:
         --debug      Log at debug level (file paths appear in logs at this level)
@@ -49,6 +52,8 @@ ENVIRONMENT:
 
 struct Args {
     debug: bool,
+    /// Folders and files to open, as written on the command line.
+    paths: Vec<String>,
 }
 
 enum Parsed {
@@ -58,6 +63,7 @@ enum Parsed {
 
 fn parse_args(args: impl Iterator<Item = String>) -> Parsed {
     let mut debug = false;
+    let mut paths = Vec::new();
     for arg in args {
         match arg.as_str() {
             "--debug" => debug = true,
@@ -69,13 +75,14 @@ fn parse_args(args: impl Iterator<Item = String>) -> Parsed {
                 println!("linder {}", env!("CARGO_PKG_VERSION"));
                 return Parsed::Exit(ExitCode::SUCCESS);
             }
-            other => {
+            other if other.starts_with('-') && other != "-" => {
                 eprintln!("linder: unknown argument '{other}'\n\n{USAGE}");
                 return Parsed::Exit(ExitCode::from(2));
             }
+            path => paths.push(path.to_owned()),
         }
     }
-    Parsed::Run(Args { debug })
+    Parsed::Run(Args { debug, paths })
 }
 
 fn main() -> ExitCode {
@@ -88,5 +95,5 @@ fn main() -> ExitCode {
     i18n::init();
     // Composition root: the only place that picks a concrete backend.
     let backend: Rc<dyn Backend> = Rc::new(GioBackend::new());
-    application::run(backend)
+    application::run(backend, &args.paths)
 }

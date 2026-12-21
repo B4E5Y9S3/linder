@@ -10,6 +10,7 @@ pub mod clipboard;
 pub mod entry;
 pub mod error;
 pub mod keys;
+pub mod launch;
 pub mod listing;
 pub mod location;
 pub mod mime;

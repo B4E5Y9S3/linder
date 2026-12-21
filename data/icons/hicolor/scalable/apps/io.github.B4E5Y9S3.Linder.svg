@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#5aa9f0"/>
+      <stop offset="1" stop-color="#2f6fd0"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="112" height="112" rx="26" fill="url(#bg)"/>
+  <!-- three columns, each a little taller than the one before -->
+  <rect x="22" y="30" width="24" height="68" rx="6" fill="#ffffff" fill-opacity="0.55"/>
+  <rect x="52" y="30" width="24" height="68" rx="6" fill="#ffffff" fill-opacity="0.75"/>
+  <rect x="82" y="30" width="24" height="68" rx="6" fill="#ffffff"/>
+  <!-- the rows, and the item that is open -->
+  <g fill="#2f6fd0">
+    <rect x="27" y="40" width="14" height="4" rx="2" fill-opacity="0.45"/>
+    <rect x="27" y="52" width="14" height="4" rx="2" fill-opacity="0.45"/>
+    <rect x="27" y="64" width="14" height="4" rx="2" fill-opacity="0.45"/>
+    <rect x="57" y="40" width="14" height="4" rx="2" fill-opacity="0.55"/>
+    <rect x="57" y="52" width="14" height="4" rx="2" fill-opacity="0.55"/>
+    <rect x="87" y="40" width="14" height="4" rx="2"/>
+  </g>
+  <rect x="54" y="62" width="20" height="10" rx="5" fill="#2f6fd0"/>
+  <path d="M77 67h5" stroke="#2f6fd0" stroke-width="3" stroke-linecap="round"/>
+</svg>

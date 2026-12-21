@@ -2,20 +2,26 @@
 //! The `GtkApplication` that owns the windows.
 
 use std::cell::RefCell;
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::rc::Rc;
 
-use gtk4::gdk;
 use gtk4::prelude::*;
+use gtk4::{gdk, gio};
 use linder_core::backend::Backend;
+use linder_core::launch::{self, LaunchTab};
 use linder_core::{APP_ID, State, prefs};
 
 use crate::live_prefs::LivePrefs;
 use crate::{icons, style, window};
 
-/// Runs the application until the last window closes.
-pub fn run(backend: Rc<dyn Backend>) -> ExitCode {
-    let app = gtk4::Application::builder().application_id(APP_ID).build();
+/// Runs the application until the last window closes. `arguments` are the folders and files
+/// named on the command line; GTK turns them into files and passes them to `open`.
+pub fn run(backend: Rc<dyn Backend>, arguments: &[String]) -> ExitCode {
+    let app = gtk4::Application::builder()
+        .application_id(APP_ID)
+        .flags(gio::ApplicationFlags::HANDLES_OPEN)
+        .build();
     let state = Rc::new(RefCell::new(State::load(
         &State::default_path(),
         &prefs::default_path(),
@@ -28,6 +34,7 @@ pub fn run(backend: Rc<dyn Backend>) -> ExitCode {
                 icons::apply(&display, live.get().icon_theme);
                 style::install(&display);
             }
+            gtk4::Window::set_default_icon_name(APP_ID);
             // The icon theme is for the whole app, so it is switched here, once.
             live.connect_changed(|prefs, changes| {
                 if changes.icon_theme
@@ -38,10 +45,36 @@ pub fn run(backend: Rc<dyn Backend>) -> ExitCode {
             });
         }
     });
-    app.connect_activate(move |app| {
-        window::present(app, backend.clone(), state.clone(), live.clone());
+    let show = {
+        let (backend, state, live) = (backend, state, live);
+        Rc::new(move |app: &gtk4::Application, opening: Vec<LaunchTab>| {
+            window::present(app, backend.clone(), state.clone(), live.clone(), opening);
+        })
+    };
+    app.connect_activate({
+        let show = show.clone();
+        move |app| show(app, Vec::new())
     });
-    // Our own arguments were already handled; keep GTK from parsing them.
-    let code = app.run_with_args(&[env!("CARGO_BIN_NAME")]);
+    app.connect_open(move |app, files, _| {
+        let paths: Vec<PathBuf> = files
+            .iter()
+            .filter_map(|file| {
+                let path = file.path();
+                if path.is_none() {
+                    tracing::warn!("only folders and files on this computer can be opened");
+                }
+                path
+            })
+            .collect();
+        let (tabs, skipped) = launch::tabs_for(&paths);
+        if skipped > 0 {
+            tracing::warn!(skipped, "some of the paths do not exist");
+        }
+        show(app, tabs);
+    });
+    // GTK turns the paths into files; our own options were already handled.
+    let mut gtk_args = vec![env!("CARGO_BIN_NAME").to_owned()];
+    gtk_args.extend(arguments.iter().cloned());
+    let code = app.run_with_args(&gtk_args);
     ExitCode::from(code.get())
 }

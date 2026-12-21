@@ -8,6 +8,7 @@ use futures::StreamExt;
 use gtk4::glib;
 use gtk4::prelude::*;
 use linder_core::backend::Backend;
+use linder_core::launch::LaunchTab;
 use linder_core::session::{self, TabSnapshot};
 use linder_core::state::WindowState;
 use linder_core::{Action, Issue, ListingConfig, Location, Place, Scheme, State, paths, prefs};
@@ -33,6 +34,7 @@ pub fn present(
     backend: Rc<dyn Backend>,
     settings: Rc<RefCell<State>>,
     live: LivePrefs,
+    opening: Vec<LaunchTab>,
 ) {
     let sidebar = Sidebar::new();
     let pathbar = PathBar::new();
@@ -374,7 +376,8 @@ pub fn present(
         }
     });
 
-    let restored = if live.get().restore_session {
+    // Folders named on the command line replace the saved session.
+    let restored = if live.get().restore_session && opening.is_empty() {
         settings.borrow().session.clone()
     } else {
         None
@@ -396,6 +399,15 @@ pub fn present(
                 }
             }
             tabs.select(active);
+        }
+        None if !opening.is_empty() => {
+            for tab in opening {
+                tabs.add(Location::local(&tab.dir));
+                if let (Some(view), Some(file)) = (tabs.active_view(), tab.select) {
+                    view.reveal(Location::local(&tab.dir), Location::local(file), false);
+                }
+            }
+            tabs.select(0);
         }
         None => tabs.add(Location::local(paths::home_dir())),
     }

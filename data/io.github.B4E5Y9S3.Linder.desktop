@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Linder
+GenericName=File Manager
+Comment=Browse files in columns
+Exec=linder %U
+Icon=io.github.B4E5Y9S3.Linder
+Terminal=false
+StartupNotify=true
+Categories=System;FileTools;FileManager;
+MimeType=inode/directory;
+Keywords=files;folders;finder;columns;
