@@ -17,6 +17,11 @@ pub const DEFAULT_WIDTH: i32 = 240;
 pub const MIN_WIDTH: i32 = 160;
 /// Widest a column can be dragged.
 pub const MAX_WIDTH: i32 = 600;
+
+/// A batch with at least this many new rows, in a list up to `BULK_LIMIT` rows long, is
+/// applied as one change.
+const BULK_INSERTS: usize = 8;
+const BULK_LIMIT: usize = 20_000;
 /// Width of the grab area between two columns.
 const HANDLE_WIDTH: i32 = 7;
 
@@ -243,6 +248,21 @@ impl Column {
 
     /// Mirrors listing changes into the list model.
     pub fn apply(&self, changes: Vec<ListingChange>, listing: &Listing) {
+        // While a small folder is still loading, almost every inserted row lands in the part
+        // that is on screen, and one `items_changed` per row makes the list redo its rows each
+        // time. One change for the whole batch costs a single pass.
+        let only_inserts = changes
+            .iter()
+            .all(|c| matches!(c, ListingChange::Insert { .. }));
+        if only_inserts && changes.len() >= BULK_INSERTS && listing.len() <= BULK_LIMIT {
+            let objects: Vec<EntryObject> = listing
+                .snapshot()
+                .into_iter()
+                .map(EntryObject::new)
+                .collect();
+            self.store.splice(0, self.store.n_items(), &objects);
+            return;
+        }
         for change in changes {
             match change {
                 ListingChange::Reset => {

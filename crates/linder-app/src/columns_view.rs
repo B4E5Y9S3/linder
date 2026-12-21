@@ -76,6 +76,8 @@ struct Slot {
     /// Set when Right-arrow entered a column that was still empty: select its first item as
     /// soon as one arrives.
     select_first: Rc<Cell<bool>>,
+    /// When the column was opened, until its first rows were shown (for the debug log).
+    opened: Rc<Cell<Option<std::time::Instant>>>,
 }
 
 impl Drop for Slot {
@@ -393,6 +395,7 @@ impl Inner {
             task: abort,
             pending_select,
             select_first,
+            opened: Rc::new(Cell::new(Some(std::time::Instant::now()))),
         });
         self.request_scroll(index);
     }
@@ -463,7 +466,7 @@ impl Inner {
 
     /// Mirrors listing changes into a column, keeping the user's selection stable.
     fn apply_listing_changes(self: &Rc<Self>, index: usize, changes: Vec<ListingChange>) {
-        let (column, listing, select_first, pending) = {
+        let (column, listing, select_first, pending, opened) = {
             let slots = self.slots.borrow();
             let Some(slot) = slots.get(index) else { return };
             (
@@ -471,6 +474,7 @@ impl Inner {
                 slot.listing.clone(),
                 slot.select_first.clone(),
                 slot.pending_select.clone(),
+                slot.opened.clone(),
             )
         };
 
@@ -479,7 +483,24 @@ impl Inner {
         let before = column.selected_locations();
         let had_focus = column.has_focus();
         self.suppress.set(true);
+        let started = std::time::Instant::now();
         column.apply(changes, &listing);
+        let took = started.elapsed();
+        if took > std::time::Duration::from_millis(50) {
+            tracing::debug!(
+                ms = took.as_millis() as u64,
+                rows = listing.len(),
+                "a list update took long"
+            );
+        }
+        if !listing.is_empty()
+            && let Some(since) = opened.take()
+        {
+            tracing::debug!(
+                ms = since.elapsed().as_millis() as u64,
+                "the first rows of a folder were shown"
+            );
+        }
         // Removing the focused row (trash, delete) would hand the keyboard to the sidebar.
         if had_focus && !column.has_focus() {
             column.focus();

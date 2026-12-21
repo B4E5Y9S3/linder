@@ -35,6 +35,7 @@ pub fn run(backend: Rc<dyn Backend>, arguments: &[String]) -> ExitCode {
                 style::install(&display);
             }
             gtk4::Window::set_default_icon_name(APP_ID);
+            watch_for_stalls();
             // The icon theme is for the whole app, so it is switched here, once.
             live.connect_changed(|prefs, changes| {
                 if changes.icon_theme
@@ -77,4 +78,21 @@ pub fn run(backend: Rc<dyn Backend>, arguments: &[String]) -> ExitCode {
     gtk_args.extend(arguments.iter().cloned());
     let code = app.run_with_args(&gtk_args);
     ExitCode::from(code.get())
+}
+
+/// With `--debug`, says in the log whenever the interface was blocked for a noticeable time: a
+/// timer that should fire every 20 ms and did not.
+fn watch_for_stalls() {
+    if !tracing::enabled!(tracing::Level::DEBUG) {
+        return;
+    }
+    let last = Rc::new(std::cell::Cell::new(std::time::Instant::now()));
+    gtk4::glib::timeout_add_local(std::time::Duration::from_millis(20), move || {
+        let now = std::time::Instant::now();
+        let gap = now.duration_since(last.replace(now));
+        if gap > std::time::Duration::from_millis(100) {
+            tracing::debug!(ms = gap.as_millis() as u64, "the interface was blocked");
+        }
+        gtk4::glib::ControlFlow::Continue
+    });
 }
