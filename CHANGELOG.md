@@ -5,6 +5,12 @@ Versioning: Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-21
+
+### Features
+
+- **app:** `cargo build --release` now also writes an Arch package folder (`target/release/arch`) that `makepkg -si` installs
+
 ## [0.1.0] - 2026-12-20
 
 First early release: no new features, only fixes, speed, integration and documentation.
