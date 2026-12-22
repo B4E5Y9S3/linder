@@ -249,3 +249,7 @@ A listing batch of 8 or more new rows, in a list of up to 20,000 rows, is applie
 ## D-050 · Rust version and CI · Accepted · 2026-12-20
 The workspace declares `rust-version = "1.88"`. CI follows the current stable Rust on purpose, to meet new lints early; when a new Clippy
 lint fails CI after a Rust release, it is fixed in code, not silenced.
+
+## D-051 · Arch package from the release build, no AUR yet · Accepted · 2026-12-21
+`cargo build --release` writes `target/release/arch/` (a generated PKGBUILD and the files it installs) with a build script; the package
+uses the binary cargo built. AUR packages, an Arch CI job and publishing instructions were dropped from this step at the owner's request.

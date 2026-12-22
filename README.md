@@ -33,6 +33,13 @@ sudo make install                   # installs under /usr/local (or: make instal
 xdg-mime default io.github.B4E5Y9S3.Linder.desktop inode/directory   # make it the default for folders
 ```
 
+Or, as a real Arch package (so `pacman` knows about it and can remove it):
+
+```
+cargo build --release
+cd target/release/arch && makepkg -si      # -sif to replace a package from an earlier build
+```
+
 `gtk4` (4.14 or newer) and a Rust toolchain (1.88 or newer) are needed to build. `gvfs` is needed to browse the Trash.
 To try it without installing: `cargo run -p linder-app`. Remove it with `sudo make uninstall`.
 

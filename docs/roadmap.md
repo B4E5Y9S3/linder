@@ -15,11 +15,14 @@ mutation starts only after the read-only half is solid.
 | 0.0.8 | Tabs | done (verified by owner) | [steps/0.0.8-tabs.md](steps/0.0.8-tabs.md) |
 | 0.0.9 | Session restore: tabs and open folders come back, switchable in settings | done (verified by owner) | [steps/0.0.9-session-restore.md](steps/0.0.9-session-restore.md) |
 | 0.1.0 | Polish and bug-fix release (no new features) | built, awaiting owner verification | [steps/0.1.0-early-release.md](steps/0.1.0-early-release.md) |
+| 0.1.1 | Arch package built from `cargo build --release` (no AUR yet) | built, awaiting owner verification | [steps/0.1.1-arch-packaging.md](steps/0.1.1-arch-packaging.md) |
+| 0.1.2 | Drag and drop (within Linder and with other apps) | planned | [steps/0.1.2-drag-and-drop.md](steps/0.1.2-drag-and-drop.md) |
 
 ## After 0.1.0 (not scheduled)
 Quick Look (0.2.0 target), `FileManager1` D-Bus interface, more preview providers (text, PDF,
-media), drag-and-drop, Spotlight-like search, network/MTP locations, tags, undo, packaging
-(AUR/Flatpak), `org.freedesktop.portal.FileChooser` backend.
+media), AUR packages (`linder`, `linder-git`) and an Arch CI job, Spotlight-like search, network/MTP locations, tags, undo, Flatpak and other distributions'
+packaging, `org.freedesktop.portal.FileChooser` backend. (Arch packaging and drag-and-drop were
+moved up to 0.1.1 and 0.1.2 by the owner on 2026-12-21.)
 
 Ideas to think about later (no plan): archive extraction and compression as jobs in the progress panel,
 with progress and cancel. Today a double-click hands archives to the default application.
