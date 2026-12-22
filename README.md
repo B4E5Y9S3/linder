@@ -40,6 +40,17 @@ cargo build --release
 cd target/release/arch && makepkg -si      # -sif to replace a package from an earlier build
 ```
 
+### Package files (.deb, .rpm, AppImage, Arch)
+
+```
+make bundle                                 # writes target/release/bundle/
+```
+
+The `.deb` is always made. The `.rpm` needs `rpm-tools`, the AppImage needs `appimagetool` (AUR: `appimagetool-bin`), and the
+Arch package needs `makepkg`; what is missing is skipped with a note. The AppImage does not carry GTK: the machine that runs it
+needs GTK 4.14 or newer. Packages built on Arch link against Arch's newer system libraries, so they may not run on older
+distributions; build on the oldest system you want to support.
+
 `gtk4` (4.14 or newer) and a Rust toolchain (1.88 or newer) are needed to build. `gvfs` is needed to browse the Trash.
 To try it without installing: `cargo run -p linder-app`. Remove it with `sudo make uninstall`.
 

@@ -253,3 +253,7 @@ lint fails CI after a Rust release, it is fixed in code, not silenced.
 ## D-051 · Arch package from the release build, no AUR yet · Accepted · 2026-12-21
 `cargo build --release` writes `target/release/arch/` (a generated PKGBUILD and the files it installs) with a build script; the package
 uses the binary cargo built. AUR packages, an Arch CI job and publishing instructions were dropped from this step at the owner's request.
+
+## D-052 · `make bundle` for .deb, .rpm, AppImage and Arch · Accepted · 2026-12-22
+`packaging/bundle.sh` packages the release binary into `target/release/bundle/`, skipping formats whose tool is missing. It uses no Cargo
+plugin and downloads nothing. The AppImage relies on the host's GTK.

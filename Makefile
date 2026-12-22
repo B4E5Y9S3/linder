@@ -24,14 +24,21 @@ else
 CARGO_FLAGS :=
 endif
 
-.PHONY: all build install uninstall
+.PHONY: all build install install-files uninstall bundle
 
 all: build
 
 build:
 	$(CARGO) build --locked $(CARGO_FLAGS) -p linder-app
 
-install: build
+# Packages (.deb, .rpm, AppImage, Arch) of the release build, in target/release/bundle/.
+bundle: build
+	./packaging/bundle.sh
+
+install: build install-files
+
+# Installs what is already built, without building: for packaging.
+install-files:
 	install -Dm755 $(BIN) $(DESTDIR)$(PREFIX)/bin/linder
 	install -Dm644 data/$(APP_ID).desktop $(SHARE)/applications/$(APP_ID).desktop
 	install -Dm644 data/icons/hicolor/scalable/apps/$(APP_ID).svg \

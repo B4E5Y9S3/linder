@@ -5,6 +5,14 @@ Versioning: Semantic Versioning.
 
 ## [Unreleased]
 
+### Features
+
+- Add `make bundle`: `.deb`, `.rpm`, AppImage and Arch packages in `target/release/bundle`
+
+### Bug Fixes
+
+- **app:** Write the Arch package folder to `target/release/arch` with newer Cargo versions too
+
 ## [0.1.1] - 2026-12-21
 
 ### Features
