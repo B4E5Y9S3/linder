@@ -16,6 +16,8 @@ Native GTK4 + Rust. Wayland-first. Finder for macOS, Linder for Linux.
   (Replace, Skip, Keep Both). Copies put files on the clipboard in the formats other file managers use.
 - **Settings in one file** that you edit by hand and that applies the moment you save it, key bindings included.
   Wrong values are named in a banner and replaced by their defaults.
+- **Drag and drop** to folders, columns, the sidebar, the path bar and tabs, and to and from other programs: moves on
+  one drive, copies across (Ctrl copies, Shift moves).
 - **Keyboard first**: every feature has a key; the keys are configurable.
 - Sidebar with pinned folders, places and drives, Trash with Put Back, Open With, Open in Terminal.
 

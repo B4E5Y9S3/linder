@@ -7,7 +7,6 @@ reasoning can be read in [`steps/`](steps/). Nothing here loses or damages files
 
 | What happens | Why | Workaround | Step |
 |---|---|---|---|
-| No drag and drop of files, in or out. | Not part of v1. | Copy and paste, which works with other file managers. | 0.0.6 |
 | Sorting by name is natural and case-insensitive but not locale-aware (accents sort by code point). | No locale collation is used. | None. | 0.0.1 |
 | Very large folders (about 75,000 files and up) can block the window for 0.1 to 0.2 s at a time while they load. | The list is rebuilt in whole in the last steps of loading. | It loads fine; wait for it. See [performance.md](performance.md). | 0.1.0 |
 | A running image decode cannot be stopped, so moving quickly over huge images keeps a worker busy until each one finishes. | The decoder has no cancel hook. | None; it never blocks the window. | 0.0.4 |
@@ -27,6 +26,7 @@ These were tested in a virtual display and with automated tests, then (where not
 
 | What | State |
 |---|---|
+| Drag and drop on Wayland, and with other file managers | Tried in a virtual X display with a separate GTK program only. |
 | Orca (screen reader) | Not run. Names and the keyboard walkthrough are done; the checks are in [accessibility-checklist.md](accessibility-checklist.md). |
 | High-DPI displays | Not tried. |
 | Ejecting a drive; network mounts | The drive list works on the author's system; the eject button and network mounts are untested. |
