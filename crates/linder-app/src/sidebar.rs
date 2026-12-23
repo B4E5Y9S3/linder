@@ -11,6 +11,7 @@ use linder_core::Location;
 use linder_core::backend::Volume;
 use linder_core::paths::{Favorite, FavoriteKind};
 
+use crate::dnd;
 use crate::i18n::tr;
 use crate::menu;
 
@@ -35,6 +36,7 @@ struct Inner {
     on_open: RefCell<Option<OpenHandler>>,
     on_eject: RefCell<Option<EjectHandler>>,
     on_unpin: RefCell<Option<OpenHandler>>,
+    on_drop: RefCell<Option<dnd::Dropper>>,
 }
 
 /// The sidebar widget. Cloning gives another handle to the same sidebar.
@@ -65,6 +67,7 @@ impl Sidebar {
             on_open: RefCell::new(None),
             on_eject: RefCell::new(None),
             on_unpin: RefCell::new(None),
+            on_drop: RefCell::new(None),
         });
 
         // `row-activated` only fires for clicks and Enter, never for selections we make
@@ -139,6 +142,11 @@ impl Sidebar {
     }
 
     /// Calls `f` when the user opens a row.
+    /// Calls `f` for files dropped on a place.
+    pub fn connect_drop(&self, f: dnd::Dropper) {
+        *self.inner.on_drop.borrow_mut() = Some(f);
+    }
+
     pub fn connect_open(&self, f: impl Fn(Location) + 'static) {
         *self.inner.on_open.borrow_mut() = Some(Rc::new(f));
     }
@@ -277,6 +285,22 @@ impl Sidebar {
         }
         let row = gtk4::ListBoxRow::builder().child(&content).build();
         self.inner.list.append(&row);
+        dnd::add_target(
+            &row,
+            {
+                let location = location.clone();
+                move || dnd::dest_for(&location)
+            },
+            {
+                let weak = Rc::downgrade(&self.inner);
+                move |files, dest, mode| {
+                    let callback = weak.upgrade().and_then(|i| i.on_drop.borrow().clone());
+                    if let Some(callback) = callback {
+                        callback(files, dest, mode);
+                    }
+                }
+            },
+        );
         targets.push(Some(location));
         row
     }

@@ -148,6 +148,13 @@ pub fn present(
         move |_| ops.empty_trash()
     });
     load_sidebar_contents(&backend, &sidebar, &settings);
+    let dropper: crate::dnd::Dropper = Rc::new({
+        let ops = ops.clone();
+        move |files, dest, mode| ops.drop_files(files, dest, mode)
+    });
+    sidebar.connect_drop(dropper.clone());
+    pathbar.connect_drop(dropper.clone());
+    tabs.connect_drop(dropper);
 
     // Everything that mirrors where the user is in the active tab.
     let refresh = Rc::new({
