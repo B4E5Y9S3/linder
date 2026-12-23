@@ -16,6 +16,8 @@ Native GTK4 + Rust. Wayland-first. Finder for macOS, Linder for Linux.
   (Replace, Skip, Keep Both). Copies put files on the clipboard in the formats other file managers use.
 - **Settings in one file** that you edit by hand and that applies the moment you save it, key bindings included.
   Wrong values are named in a banner and replaced by their defaults.
+- **Drag and drop** to folders, columns, the sidebar, the path bar and tabs, and to and from other programs: moves on
+  one drive, copies across (Ctrl copies, Shift moves).
 - **Keyboard first**: every feature has a key; the keys are configurable.
 - Sidebar with pinned folders, places and drives, Trash with Put Back, Open With, Open in Terminal.
 
@@ -39,6 +41,17 @@ Or, as a real Arch package (so `pacman` knows about it and can remove it):
 cargo build --release
 cd target/release/arch && makepkg -si      # -sif to replace a package from an earlier build
 ```
+
+### Package files (.deb, .rpm, AppImage, Arch)
+
+```
+make bundle                                 # writes target/release/bundle/
+```
+
+The `.deb` is always made. The `.rpm` needs `rpm-tools`, the AppImage needs `appimagetool` (AUR: `appimagetool-bin`), and the
+Arch package needs `makepkg`; what is missing is skipped with a note. The AppImage does not carry GTK: the machine that runs it
+needs GTK 4.14 or newer. Packages built on Arch link against Arch's newer system libraries, so they may not run on older
+distributions; build on the oldest system you want to support.
 
 `gtk4` (4.14 or newer) and a Rust toolchain (1.88 or newer) are needed to build. `gvfs` is needed to browse the Trash.
 To try it without installing: `cargo run -p linder-app`. Remove it with `sudo make uninstall`.

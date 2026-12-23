@@ -9,6 +9,7 @@ use gtk4::prelude::*;
 use linder_core::{Location, tabs};
 
 use crate::columns_view::ColumnsView;
+use crate::dnd;
 use crate::i18n::tr;
 
 struct Tab {
@@ -27,6 +28,7 @@ struct Inner {
     factory: RefCell<Option<Factory>>,
     on_switch: RefCell<Vec<ViewListener>>,
     on_empty: RefCell<Option<EmptyListener>>,
+    on_drop: RefCell<Option<dnd::Dropper>>,
     /// Set while tabs are added or removed, when the notebook's own switching must be ignored.
     quiet: Cell<bool>,
 }
@@ -60,6 +62,7 @@ impl Tabs {
             factory: RefCell::new(None),
             on_switch: RefCell::new(Vec::new()),
             on_empty: RefCell::new(None),
+            on_drop: RefCell::new(None),
             quiet: Cell::new(false),
         }));
         let weak = tabs.downgrade();
@@ -167,6 +170,7 @@ impl Tabs {
             },
         );
         let tab_label = self.tab_label(&label, view.widget().clone().upcast());
+        self.wire_drops(&tab_label, &view);
         self.0.notebook.insert_page(
             view.widget(),
             Some(&tab_label),
@@ -178,6 +182,42 @@ impl Tabs {
         self.0.quiet.set(false);
         self.refresh_visibility();
         self.announce(&view);
+    }
+
+    /// Files can be dropped on a tab, into the folder it shows; resting on it switches to it.
+    fn wire_drops(&self, label: &gtk4::Box, view: &ColumnsView) {
+        dnd::add_target(
+            label,
+            {
+                let view = view.downgrade();
+                move || {
+                    let view = view.upgrade()?;
+                    dnd::dest_for(view.place().current_dir())
+                }
+            },
+            {
+                let weak = self.downgrade();
+                move |files, dest, mode| {
+                    let callback = weak.upgrade().and_then(|t| t.0.on_drop.borrow().clone());
+                    if let Some(callback) = callback {
+                        callback(files, dest, mode);
+                    }
+                }
+            },
+        );
+        let (weak, page) = (self.downgrade(), view.widget().downgrade());
+        dnd::on_hover(label, std::time::Duration::from_millis(500), move || {
+            if let (Some(tabs), Some(page)) = (weak.upgrade(), page.upgrade())
+                && let Some(index) = tabs.0.notebook.page_num(&page)
+            {
+                tabs.select(index as usize);
+            }
+        });
+    }
+
+    /// Calls `f` for files dropped on a tab.
+    pub fn connect_drop(&self, f: dnd::Dropper) {
+        *self.0.on_drop.borrow_mut() = Some(f);
     }
 
     /// The label of a tab: its name, a close button, and middle-click to close.

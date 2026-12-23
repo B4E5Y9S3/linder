@@ -7,6 +7,7 @@
 
 pub mod backend;
 pub mod clipboard;
+pub mod dnd;
 pub mod entry;
 pub mod error;
 pub mod keys;

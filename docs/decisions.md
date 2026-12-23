@@ -253,3 +253,12 @@ lint fails CI after a Rust release, it is fixed in code, not silenced.
 ## D-051 · Arch package from the release build, no AUR yet · Accepted · 2026-12-21
 `cargo build --release` writes `target/release/arch/` (a generated PKGBUILD and the files it installs) with a build script; the package
 uses the binary cargo built. AUR packages, an Arch CI job and publishing instructions were dropped from this step at the owner's request.
+
+## D-052 · `make bundle` for .deb, .rpm, AppImage and Arch · Accepted · 2026-12-22
+`packaging/bundle.sh` packages the release binary into `target/release/bundle/`, skipping formats whose tool is missing. It uses no Cargo
+plugin and downloads nothing. The AppImage relies on the host's GTK.
+
+## D-053 · What a drop does · Accepted · 2026-12-23
+Within one drive a drop moves, across drives it copies; Ctrl copies, Shift moves, and only what the source offers is used. Dropping on the
+Trash trashes. A folder cannot be dropped into itself, and moving into the folder a file is already in is refused. Drops use the same jobs as
+paste. Nothing is dragged out of the Trash.

@@ -20,6 +20,7 @@ use linder_core::{
 use crate::app_chooser;
 use crate::columns_view::{Action, ColumnsView, is_trashed_item};
 use crate::conflict_dialog;
+use crate::dnd::Dest;
 use crate::errors::message_for_operation;
 use crate::file_clipboard::FileClipboard;
 use crate::i18n::tr;
@@ -118,6 +119,7 @@ impl FileOps {
             }),
             Action::Delete(entries) => self.confirm_delete(locations(&entries)),
             Action::NewFolder(parent) => self.new_folder(parent),
+            Action::Drop { files, dest, mode } => self.drop_files(files, dest, mode),
             Action::Copy(entries) => self.copy_to_clipboard(&entries, false),
             Action::Cut(entries) => self.copy_to_clipboard(&entries, true),
             Action::Paste(dir) => self.paste(dir),
@@ -187,6 +189,31 @@ impl FileOps {
                 ops.0.clipboard.clear();
             }
         });
+    }
+
+    /// What files dragged somewhere turn into: the same jobs as paste and Move to Trash.
+    pub fn drop_files(&self, files: Vec<Location>, dest: Dest, mode: Mode) {
+        // Nothing leaves the trash by dragging.
+        let files: Vec<Location> = files
+            .into_iter()
+            .filter(|f| f.scheme() == Scheme::Local)
+            .collect();
+        if files.is_empty() {
+            return;
+        }
+        match dest {
+            Dest::Trash => self.start(Operation::Trash { items: files }),
+            Dest::Folder(dest_dir) => {
+                let items = files
+                    .into_iter()
+                    .map(|src| TransferItem {
+                        src,
+                        dest_dir: dest_dir.clone(),
+                    })
+                    .collect();
+                self.start_transfer(mode, items);
+            }
+        }
     }
 
     fn duplicate(&self, entries: &[Entry]) {

@@ -16,12 +16,14 @@ use gtk4::prelude::*;
 use gtk4::{gdk, glib};
 use linder_core::backend::{Backend, WatchEvent};
 use linder_core::session::TabSnapshot;
+use linder_core::transfer::Mode;
 use linder_core::{
     Action as KeyAction, Bindings, CoreError, Entry, History, Listing, ListingChange,
     ListingConfig, Location, NavChange, Navigation, Place, Scheme, TypeAhead, validate_name,
 };
 
 use crate::column::Column;
+use crate::dnd::{self, Dest};
 use crate::errors::{message_for_listing, message_for_name};
 use crate::i18n::tr;
 use crate::preview_pane::PreviewPane;
@@ -40,6 +42,12 @@ pub enum Action {
     Trash(Vec<Entry>),
     Delete(Vec<Entry>),
     NewFolder(Location),
+    /// Files were dragged here.
+    Drop {
+        files: Vec<Location>,
+        dest: Dest,
+        mode: Mode,
+    },
     Copy(Vec<Entry>),
     Cut(Vec<Entry>),
     /// Paste the clipboard into this folder.
@@ -187,6 +195,7 @@ impl ColumnsView {
             None => glib::Propagation::Proceed,
         });
         inner.scrolled.add_controller(keys);
+        dnd::autoscroll(&inner.scrolled, gtk4::Orientation::Horizontal);
 
         inner.add_column(root.clone());
         inner.load_identities(vec![root]);
@@ -327,6 +336,24 @@ impl Inner {
         let index = self.slots.borrow().len();
         let column = Column::new();
         column.set_width(self.column_width.get());
+        column.set_dir(dir.clone());
+        column.connect_drop(Rc::new({
+            let weak = Rc::downgrade(self);
+            move |files, dest, mode| {
+                if let Some(inner) = weak.upgrade() {
+                    inner.act(Action::Drop { files, dest, mode });
+                }
+            }
+        }));
+        column.connect_spring({
+            let (weak, dir) = (Rc::downgrade(self), dir.clone());
+            move |folder: Entry| {
+                if let Some(inner) = weak.upgrade() {
+                    *inner.reveal.borrow_mut() = Some((dir.clone(), folder.location, false));
+                    inner.try_reveal();
+                }
+            }
+        });
         column.set_accessible_name(&format!(
             "{} {}",
             tr("Contents of"),

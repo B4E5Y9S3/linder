@@ -31,10 +31,13 @@ fn main() {
 
 fn write_bundle() -> io::Result<()> {
     let out = PathBuf::from(env::var_os("OUT_DIR").ok_or(io::ErrorKind::NotFound)?);
-    // OUT_DIR is `<target>/release/build/<crate>-<hash>/out`; the binary lands in `<target>/release`.
+    // OUT_DIR is somewhere below `<target>/release/build/`, at a depth that differs between
+    // Cargo versions (`build/<crate>-<hash>/out` before, `build/<crate>/<hash>/out` since), so
+    // look for the `build` folder rather than counting. The binary lands beside it.
     let profile_dir = out
         .ancestors()
-        .nth(3)
+        .find(|dir| dir.file_name().is_some_and(|name| name == "build"))
+        .and_then(Path::parent)
         .ok_or(io::ErrorKind::NotFound)?
         .to_path_buf();
     let root = Path::new(&env::var("CARGO_MANIFEST_DIR").map_err(io::Error::other)?)

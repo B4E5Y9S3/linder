@@ -7,8 +7,10 @@ use std::rc::Rc;
 
 use gtk4::prelude::*;
 use gtk4::{gio, pango};
-use linder_core::{Entry, EntryKind, Listing, ListingChange, Location, mime};
+use linder_core::transfer::Mode;
+use linder_core::{Entry, EntryKind, Listing, ListingChange, Location, Scheme, mime};
 
+use crate::dnd;
 use crate::entry_object::EntryObject;
 
 /// Width of a new column, in pixels.
@@ -46,6 +48,98 @@ struct Edit {
 
 type EditState = Rc<RefCell<Option<Edit>>>;
 
+type Dir = Rc<RefCell<Option<Location>>>;
+
+/// What to tell about drags over a column.
+#[derive(Clone, Default)]
+struct DndCallbacks {
+    drop: Rc<RefCell<Option<dnd::Dropper>>>,
+    /// A drag rested on this folder.
+    spring: Rc<RefCell<Option<SpringCallback>>>,
+}
+
+type SpringCallback = Rc<dyn Fn(Entry)>;
+
+/// How long a drag rests on a folder before it opens.
+const SPRING_DELAY: std::time::Duration = std::time::Duration::from_millis(700);
+
+impl DndCallbacks {
+    fn drop_files(&self, files: Vec<Location>, dest: dnd::Dest, mode: Mode) {
+        let callback = self.drop.borrow().clone();
+        if let Some(callback) = callback {
+            callback(files, dest, mode);
+        }
+    }
+}
+
+/// Makes a row draggable and, if it shows a folder, a place to drop files on.
+fn wire_dnd(
+    row: &gtk4::Box,
+    item: &gtk4::ListItem,
+    selection: &gtk4::MultiSelection,
+    store: &gtk4::gio::ListStore,
+    callbacks: &DndCallbacks,
+) {
+    let entry = {
+        let item = item.downgrade();
+        Rc::new(move || {
+            item.upgrade()
+                .and_then(|item| item.item().and_downcast::<EntryObject>())
+                .map(|object| object.entry())
+        })
+    };
+    dnd::add_source(row, {
+        let (entry, selection, store) = (entry.clone(), selection.clone(), store.clone());
+        move || {
+            let Some(pressed) = entry() else {
+                return Vec::new();
+            };
+            if pressed.location.scheme() == Scheme::Trash {
+                return Vec::new();
+            }
+            // Dragging one of the selected rows drags them all.
+            let bitset = selection.selection();
+            let selected: Vec<Location> = (0..bitset.size())
+                .filter_map(|i| {
+                    store
+                        .item(bitset.nth(i as u32))
+                        .and_downcast::<EntryObject>()
+                })
+                .map(|object| object.location())
+                .collect();
+            if selected.contains(&pressed.location) {
+                selected
+            } else {
+                vec![pressed.location]
+            }
+        }
+    });
+    let folder = {
+        let entry = entry.clone();
+        Rc::new(move || entry().filter(|e| e.is_dir_like() && e.location.scheme() == Scheme::Local))
+    };
+    dnd::add_target(
+        row,
+        {
+            let folder = folder.clone();
+            move || folder().map(|e| dnd::Dest::Folder(e.location))
+        },
+        {
+            let callbacks = callbacks.clone();
+            move |files, dest, mode| callbacks.drop_files(files, dest, mode)
+        },
+    );
+    dnd::on_hover(row, SPRING_DELAY, {
+        let callbacks = callbacks.clone();
+        move || {
+            let callback = callbacks.spring.borrow().clone();
+            if let (Some(entry), Some(callback)) = (folder(), callback) {
+                callback(entry);
+            }
+        }
+    });
+}
+
 /// How many characters of `name` to select for renaming: all of a folder's name, and a file's
 /// name up to its extension.
 fn stem_length(name: &str, is_dir: bool) -> i32 {
@@ -67,6 +161,9 @@ pub struct Column {
     notice: gtk4::Label,
     menu: Rc<RefCell<Option<MenuCallback>>>,
     edit: EditState,
+    /// The folder this column lists.
+    dir: Dir,
+    dnd: DndCallbacks,
     /// Every row widget ever made, to find the one showing a given entry.
     items: Rc<RefCell<Vec<gtk4::glib::WeakRef<gtk4::ListItem>>>>,
 }
@@ -81,10 +178,14 @@ impl Column {
 
         let menu: Rc<RefCell<Option<MenuCallback>>> = Rc::new(RefCell::new(None));
         let edit: EditState = Rc::default();
+        let dir: Dir = Rc::default();
+        let callbacks = DndCallbacks::default();
         let items: Rc<RefCell<Vec<gtk4::glib::WeakRef<gtk4::ListItem>>>> = Rc::default();
         let factory = gtk4::SignalListItemFactory::new();
         factory.connect_setup({
             let menu = menu.clone();
+            let (selection, store, callbacks) =
+                (selection.clone(), store.clone(), callbacks.clone());
             let (edit, items) = (edit.clone(), items.clone());
             move |_, item| {
                 let Some(item) = item.downcast_ref::<gtk4::ListItem>() else {
@@ -93,6 +194,7 @@ impl Column {
                 let row = build_row();
                 items.borrow_mut().push(item.downgrade());
                 wire_editor(&row, item, &edit);
+                wire_dnd(&row, item, &selection, &store, &callbacks);
                 // Right-click asks the owner of the column to show a menu for this row's entry.
                 // The list item is held weakly: it owns the row, which owns this handler.
                 let weak_item = item.downgrade();
@@ -153,6 +255,19 @@ impl Column {
             }
         });
         scrolled.add_controller(background);
+        // Dropping below the rows puts files into this column's folder.
+        dnd::add_target(
+            &scrolled,
+            {
+                let dir = dir.clone();
+                move || dir.borrow().as_ref().and_then(dnd::dest_for)
+            },
+            {
+                let callbacks = callbacks.clone();
+                move |files, dest, mode| callbacks.drop_files(files, dest, mode)
+            },
+        );
+        dnd::autoscroll(&scrolled, gtk4::Orientation::Vertical);
 
         let lasso = gtk4::Box::builder()
             .css_classes(["linder-lasso"])
@@ -191,6 +306,8 @@ impl Column {
             notice,
             menu,
             edit,
+            dir,
+            dnd: callbacks,
             items,
         }
     }
@@ -237,6 +354,20 @@ impl Column {
     }
 
     /// Calls `f` when a row is activated (double click).
+    pub fn set_dir(&self, dir: Location) {
+        *self.dir.borrow_mut() = Some(dir);
+    }
+
+    /// Calls `f` for files dropped on the column or a folder in it.
+    pub fn connect_drop(&self, f: dnd::Dropper) {
+        *self.dnd.drop.borrow_mut() = Some(f);
+    }
+
+    /// Calls `f` when a drag rests on a folder.
+    pub fn connect_spring(&self, f: impl Fn(Entry) + 'static) {
+        *self.dnd.spring.borrow_mut() = Some(Rc::new(f));
+    }
+
     pub fn connect_activate(&self, f: impl Fn(u32) + 'static) {
         self.list.connect_activate(move |_, position| f(position));
     }

@@ -5,6 +5,18 @@ Versioning: Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-23
+
+### Features
+
+- **core:** Add the rules for what a drop does
+- **app:** Drag and drop within Linder and with other programs, with hover-to-open and edge scrolling
+- Add `make bundle`: `.deb`, `.rpm`, AppImage and Arch packages in `target/release/bundle`
+
+### Bug Fixes
+
+- **app:** Write the Arch package folder to `target/release/arch` with newer Cargo versions too
+
 ## [0.1.1] - 2026-12-21
 
 ### Features

@@ -16,7 +16,7 @@ mutation starts only after the read-only half is solid.
 | 0.0.9 | Session restore: tabs and open folders come back, switchable in settings | done (verified by owner) | [steps/0.0.9-session-restore.md](steps/0.0.9-session-restore.md) |
 | 0.1.0 | Polish and bug-fix release (no new features) | built, awaiting owner verification | [steps/0.1.0-early-release.md](steps/0.1.0-early-release.md) |
 | 0.1.1 | Arch package built from `cargo build --release` (no AUR yet) | built, awaiting owner verification | [steps/0.1.1-arch-packaging.md](steps/0.1.1-arch-packaging.md) |
-| 0.1.2 | Drag and drop (within Linder and with other apps) | planned | [steps/0.1.2-drag-and-drop.md](steps/0.1.2-drag-and-drop.md) |
+| 0.1.2 | Drag and drop (within Linder and with other apps) | built, awaiting owner verification | [steps/0.1.2-drag-and-drop.md](steps/0.1.2-drag-and-drop.md) |
 
 ## After 0.1.0 (not scheduled)
 Quick Look (0.2.0 target), `FileManager1` D-Bus interface, more preview providers (text, PDF,

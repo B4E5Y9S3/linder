@@ -38,6 +38,7 @@ knows nothing about GIO's file/I-O side (it only uses GTK's own list-model types
 | `typeahead` | `TypeAhead`: the type-to-select buffer with an injected clock; pairs with `Listing::find_prefix`. |
 | `prefs` | The settings the user edits: per-value validation, issues, diff, template (D-043, D-044). |
 | `session` | Saving a window's tabs and bringing them back (D-046). |
+| `dnd` | What a drop means: move or copy, and which drops are refused (D-053). |
 | `tabs` | Which tab goes where: the index rules behind opening, closing and switching tabs. |
 | `keys` | Actions, accelerators and the checking of `[keys]`. |
 | `state` | What Linder remembers for itself: pins, window size. |

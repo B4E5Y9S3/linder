@@ -7,6 +7,7 @@ mod application;
 mod column;
 mod columns_view;
 mod conflict_dialog;
+mod dnd;
 mod entry_object;
 mod errors;
 mod file_clipboard;
