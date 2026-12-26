@@ -52,6 +52,52 @@ pub fn same_device(sources: &[Location], dest: &Location) -> bool {
     sources.iter().all(|s| device(s) == Some(there))
 }
 
+/// How the selection of a column came to change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Gesture {
+    /// A plain click or key: the new selection replaces the old one.
+    Replace,
+    /// Ctrl or Shift is held.
+    Extend,
+    /// A rectangle is being swept over the list.
+    Sweeping,
+    /// The rectangle has just been let go.
+    Swept,
+}
+
+/// What the columns after the changed one should do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Deeper {
+    /// Nothing yet: the selection is not final.
+    Wait,
+    /// Stay open, so the selection can be dragged into a folder further on.
+    Keep,
+    /// Show what is now selected.
+    Follow,
+}
+
+/// Decides that from the gesture, the number of selected items and whether a deeper column is
+/// open on a folder that is still listed here.
+pub fn deeper_columns(gesture: Gesture, selected: usize, open: bool) -> Deeper {
+    match gesture {
+        Gesture::Sweeping => Deeper::Wait,
+        Gesture::Extend if open => Deeper::Keep,
+        Gesture::Swept if open && selected > 0 => Deeper::Keep,
+        Gesture::Replace if open && selected > 1 => Deeper::Keep,
+        _ => Deeper::Follow,
+    }
+}
+
+/// The sources that can go into `dest`. A folder that holds `dest`, if it was dragged along,
+/// cannot go into itself and is left behind.
+pub fn movable(sources: &[Location], dest: &Location) -> Vec<Location> {
+    sources
+        .iter()
+        .filter(|s| !dest.is_inside(s))
+        .cloned()
+        .collect()
+}
+
 /// False for drops that must not or need not happen: a folder onto itself or into its own
 /// subfolder, and moving files into the folder they are already in.
 pub fn is_useful(sources: &[Location], dest: &Location, mode: Mode) -> bool {
@@ -109,6 +155,31 @@ mod tests {
         // A copy into the same folder makes a duplicate, which is something.
         assert!(is_useful(&[at("/d/f")], &at("/d"), Mode::Copy));
         assert!(is_useful(&[at("/d/f")], &at("/e"), Mode::Move));
+    }
+
+    #[test]
+    fn deeper_columns_stay_open_while_items_are_picked() {
+        use Deeper::{Follow, Keep, Wait};
+        use Gesture::{Extend, Replace, Sweeping, Swept};
+        for selected in 0..3 {
+            assert_eq!(deeper_columns(Sweeping, selected, true), Wait);
+            assert_eq!(deeper_columns(Sweeping, selected, false), Wait);
+            assert_eq!(deeper_columns(Extend, selected, true), Keep);
+            assert_eq!(deeper_columns(Swept, selected, false), Follow);
+        }
+        // A sweep that catches one item keeps them; one that catches nothing is a click.
+        assert_eq!(deeper_columns(Swept, 1, true), Keep);
+        assert_eq!(deeper_columns(Swept, 0, true), Follow);
+        assert_eq!(deeper_columns(Replace, 1, true), Follow);
+        assert_eq!(deeper_columns(Replace, 2, true), Keep);
+    }
+
+    #[test]
+    fn a_folder_that_holds_the_destination_is_left_behind() {
+        let at = Location::local;
+        let sources = [at("/a/open"), at("/a/f")];
+        assert_eq!(movable(&sources, &at("/a/open/in")), [at("/a/f")]);
+        assert_eq!(movable(&sources, &at("/b")), sources);
     }
 
     #[test]
