@@ -63,6 +63,16 @@ fn write_bundle() -> io::Result<()> {
         bundle.join(&service),
         template.replace("@BINDIR@", "/usr/bin"),
     )?;
+    let picker = "org.freedesktop.impl.portal.desktop.linder.service";
+    let template = fs::read_to_string(root.join(format!("data/{picker}.in")))?;
+    fs::write(
+        bundle.join(picker),
+        template.replace("@BINDIR@", "/usr/bin"),
+    )?;
+    fs::copy(
+        root.join("data/linder.portal"),
+        bundle.join("linder.portal"),
+    )?;
     fs::copy(root.join("LICENSE"), bundle.join("LICENSE"))?;
     fs::copy(
         root.join("assets/icons/NOTICE-whitesur.md"),
@@ -123,6 +133,8 @@ package() {{
   install -Dm644 "$startdir/{APP_ID}.desktop" "$pkgdir/usr/share/applications/{APP_ID}.desktop"
   install -Dm644 "$startdir/{APP_ID}.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/{APP_ID}.svg"
   install -Dm644 "$startdir/{APP_ID}.FileManager1.service" "$pkgdir/usr/share/dbus-1/services/{APP_ID}.FileManager1.service"
+  install -Dm644 "$startdir/org.freedesktop.impl.portal.desktop.linder.service" "$pkgdir/usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.linder.service"
+  install -Dm644 "$startdir/linder.portal" "$pkgdir/usr/share/xdg-desktop-portal/portals/linder.portal"
   install -Dm644 "$startdir/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
   install -Dm644 "$startdir/NOTICE-whitesur.md" "$pkgdir/usr/share/linder/icons/NOTICE-whitesur.md"
   cp -r "$startdir/WhiteSur-filemanager-icons" "$pkgdir/usr/share/linder/icons/"
@@ -136,6 +148,8 @@ const INSTALL_SCRIPT: &str = r#"post_install() {
   echo '  xdg-mime default io.github.B4E5Y9S3.Linder.desktop inode/directory'
   echo 'To have Linder answer "Show in folder", run as your user:'
   echo '  linder --use-as-file-manager'
+  echo 'To choose files with Linder in other programs:'
+  echo '  linder --use-as-file-picker'
 }
 
 post_upgrade() {

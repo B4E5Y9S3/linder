@@ -629,7 +629,7 @@ fn wire_eject(backend: &Rc<dyn Backend>, sidebar: &Sidebar, window: &gtk4::Appli
 }
 
 /// Fills the sidebar: the standard folders that exist, the pins, and the live list of drives.
-fn load_sidebar_contents(
+pub fn load_sidebar_contents(
     backend: &Rc<dyn Backend>,
     sidebar: &Sidebar,
     settings: &Rc<RefCell<State>>,

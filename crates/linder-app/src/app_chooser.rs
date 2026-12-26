@@ -11,7 +11,7 @@ use crate::i18n::tr;
 
 /// Asks for an application to open `file_name` with and passes its id to `chosen`.
 pub fn show(
-    parent: Option<&gtk4::ApplicationWindow>,
+    parent: Option<&gtk4::Window>,
     file_name: &str,
     apps: Vec<AppChoice>,
     chosen: impl Fn(String) + 'static,

@@ -16,6 +16,7 @@ use gtk4::prelude::*;
 use gtk4::{gdk, glib};
 use linder_core::backend::{Backend, WatchEvent};
 use linder_core::dnd::{Deeper, deeper_columns};
+use linder_core::listing::EntryFilter;
 use linder_core::session::TabSnapshot;
 use linder_core::transfer::Mode;
 use linder_core::{
@@ -124,6 +125,9 @@ struct Inner {
     record_timer: RefCell<Option<glib::SourceId>>,
     listeners: RefCell<Vec<Rc<dyn Fn()>>>,
     actions: RefCell<Option<ActionHandler>>,
+    /// Which entries the columns list at all, besides the hidden-files setting.
+    filter: RefCell<Option<EntryFilter>>,
+    selection_listeners: RefCell<Vec<Rc<dyn Fn()>>>,
     /// An item to select (and maybe rename) as soon as its folder lists it.
     reveal: RefCell<Option<(Location, Location, bool)>>,
 }
@@ -183,6 +187,8 @@ impl ColumnsView {
             record_timer: RefCell::new(None),
             listeners: RefCell::new(Vec::new()),
             actions: RefCell::new(None),
+            filter: RefCell::new(None),
+            selection_listeners: RefCell::new(Vec::new()),
             reveal: RefCell::new(None),
         });
 
@@ -206,6 +212,29 @@ impl ColumnsView {
             .record(Place::new(inner.nav.borrow().place().root));
         *inner.last_place.borrow_mut() = Some(inner.nav.borrow().place());
         Self { inner }
+    }
+
+    /// The selected entries of the column that has, or last had, the focus.
+    pub fn selection(&self) -> Vec<Entry> {
+        self.inner.selected_all(self.inner.active.get())
+    }
+
+    /// Calls `f` whenever the selection changes.
+    pub fn connect_selection(&self, f: impl Fn() + 'static) {
+        self.inner.selection_listeners.borrow_mut().push(Rc::new(f));
+    }
+
+    /// Lists only the entries that `filter` accepts, or all again with `None`.
+    pub fn set_filter(&self, filter: Option<EntryFilter>) {
+        *self.inner.filter.borrow_mut() = filter.clone();
+        self.inner.suppress.set(true);
+        for slot in self.inner.slots.borrow().iter() {
+            let before = slot.column.selected_locations();
+            let changes = slot.listing.set_filter(filter.clone());
+            slot.column.apply(changes, &slot.listing);
+            slot.column.select_locations_silently(&before);
+        }
+        self.inner.suppress.set(false);
     }
 
     /// Where the user currently is.
@@ -364,6 +393,7 @@ impl Inner {
             crate::pathbar::describe(&dir).1
         ));
         let listing = Listing::new(self.config.get());
+        listing.set_filter(self.filter.borrow().clone());
         let select_first = Rc::new(Cell::new(false));
         let pending_select = Rc::new(RefCell::new(pending));
 
@@ -469,6 +499,10 @@ impl Inner {
         let deeper = deeper_columns(column.gesture(), selection.len(), open_listed);
         if deeper == Deeper::Wait {
             return;
+        }
+        let listeners = self.selection_listeners.borrow().clone();
+        for listener in listeners {
+            listener();
         }
         if deeper == Deeper::Keep {
             // The first Ctrl-click adds to "where you are". That folder was not something

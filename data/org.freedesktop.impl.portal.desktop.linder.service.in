@@ -1,0 +1,3 @@
+[D-BUS Service]
+Name=org.freedesktop.impl.portal.desktop.linder
+Exec=/usr/bin/env GDK_DEBUG=no-portals @BINDIR@/linder --file-picker-service

@@ -15,7 +15,7 @@ use crate::preview_pane::format_time;
 /// Shows the dialog. The future ends with the answer; closing the window means Cancel. The
 /// returned window lets the caller close it, for example when the job is cancelled elsewhere.
 pub fn show(
-    parent: Option<&gtk4::ApplicationWindow>,
+    parent: Option<&gtk4::Window>,
     conflict: &Conflict,
 ) -> (
     LocalBoxFuture<'static, Decision>,

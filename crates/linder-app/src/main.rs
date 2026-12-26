@@ -13,6 +13,7 @@ mod errors;
 mod file_clipboard;
 mod file_manager;
 mod file_ops;
+mod file_picker;
 mod i18n;
 mod icons;
 mod jobs_panel;
@@ -21,6 +22,7 @@ mod live_prefs;
 mod logging;
 mod menu;
 mod pathbar;
+mod picker_window;
 mod pool;
 mod preview_pane;
 mod sidebar;
@@ -52,6 +54,10 @@ OPTIONS:
                      Answer other programs' \"Show in folder\" with Linder, for this user
         --undo-use-as-file-manager
                      Leave that choice to the system again
+        --use-as-file-picker
+                     Choose files with Linder when other programs ask (Hyprland)
+        --undo-use-as-file-picker
+                     Leave that choice to the system again
 
 ENVIRONMENT:
     LINDER_LOG       Log filter, e.g. LINDER_LOG=linder_core=trace (overrides --debug)
@@ -61,6 +67,8 @@ struct Args {
     debug: bool,
     /// Folders and files to open, as written on the command line.
     paths: Vec<String>,
+    /// Serve file dialogs to other programs instead of opening a window.
+    file_picker: bool,
 }
 
 enum Parsed {
@@ -70,14 +78,18 @@ enum Parsed {
 
 fn parse_args(args: impl Iterator<Item = String>) -> Parsed {
     let mut debug = false;
+    let mut file_picker = false;
     let mut paths = Vec::new();
     for arg in args {
         match arg.as_str() {
             "--debug" => debug = true,
+            "--file-picker-service" => file_picker = true,
             "--use-as-file-manager" => return Parsed::Exit(file_manager::set_priority(true)),
             "--undo-use-as-file-manager" => {
                 return Parsed::Exit(file_manager::set_priority(false));
             }
+            "--use-as-file-picker" => return Parsed::Exit(file_picker::set_choice(true)),
+            "--undo-use-as-file-picker" => return Parsed::Exit(file_picker::set_choice(false)),
             // How the session bus starts us; GTK reads it.
             "--gapplication-service" => paths.push(arg),
             "-h" | "--help" => {
@@ -95,7 +107,11 @@ fn parse_args(args: impl Iterator<Item = String>) -> Parsed {
             path => paths.push(path.to_owned()),
         }
     }
-    Parsed::Run(Args { debug, paths })
+    Parsed::Run(Args {
+        debug,
+        paths,
+        file_picker,
+    })
 }
 
 fn main() -> ExitCode {
@@ -108,5 +124,8 @@ fn main() -> ExitCode {
     i18n::init();
     // Composition root: the only place that picks a concrete backend.
     let backend: Rc<dyn Backend> = Rc::new(GioBackend::new());
+    if args.file_picker {
+        return file_picker::run(backend);
+    }
     application::run(backend, &args.paths)
 }
