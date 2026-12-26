@@ -35,6 +35,7 @@ pub fn present(
     settings: Rc<RefCell<State>>,
     live: LivePrefs,
     opening: Vec<LaunchTab>,
+    startup_id: &str,
 ) {
     let sidebar = Sidebar::new();
     let pathbar = PathBar::new();
@@ -93,6 +94,9 @@ pub fn present(
         window.maximize();
     }
     window.set_titlebar(Some(&header));
+    if !startup_id.is_empty() {
+        window.set_startup_id(startup_id);
+    }
 
     wire_pins(&sidebar, &settings);
     wire_eject(&backend, &sidebar, &window);

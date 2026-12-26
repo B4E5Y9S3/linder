@@ -57,6 +57,12 @@ fn write_bundle() -> io::Result<()> {
         root.join(format!("data/icons/hicolor/scalable/apps/{APP_ID}.svg")),
         bundle.join(format!("{APP_ID}.svg")),
     )?;
+    let service = format!("{APP_ID}.FileManager1.service");
+    let template = fs::read_to_string(root.join(format!("data/{service}.in")))?;
+    fs::write(
+        bundle.join(&service),
+        template.replace("@BINDIR@", "/usr/bin"),
+    )?;
     fs::copy(root.join("LICENSE"), bundle.join("LICENSE"))?;
     fs::copy(
         root.join("assets/icons/NOTICE-whitesur.md"),
@@ -116,6 +122,7 @@ package() {{
   install -Dm755 "$startdir/../linder" "$pkgdir/usr/bin/linder"
   install -Dm644 "$startdir/{APP_ID}.desktop" "$pkgdir/usr/share/applications/{APP_ID}.desktop"
   install -Dm644 "$startdir/{APP_ID}.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/{APP_ID}.svg"
+  install -Dm644 "$startdir/{APP_ID}.FileManager1.service" "$pkgdir/usr/share/dbus-1/services/{APP_ID}.FileManager1.service"
   install -Dm644 "$startdir/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
   install -Dm644 "$startdir/NOTICE-whitesur.md" "$pkgdir/usr/share/linder/icons/NOTICE-whitesur.md"
   cp -r "$startdir/WhiteSur-filemanager-icons" "$pkgdir/usr/share/linder/icons/"
@@ -127,6 +134,8 @@ package() {{
 const INSTALL_SCRIPT: &str = r#"post_install() {
   echo 'To make Linder the default for folders:'
   echo '  xdg-mime default io.github.B4E5Y9S3.Linder.desktop inode/directory'
+  echo 'To have Linder answer "Show in folder", run as your user:'
+  echo '  linder --use-as-file-manager'
 }
 
 post_upgrade() {
