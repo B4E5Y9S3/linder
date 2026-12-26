@@ -15,6 +15,7 @@ use futures::future::{AbortHandle, abortable};
 use gtk4::prelude::*;
 use gtk4::{gdk, glib};
 use linder_core::backend::{Backend, WatchEvent};
+use linder_core::dnd::{Deeper, deeper_columns};
 use linder_core::session::TabSnapshot;
 use linder_core::transfer::Mode;
 use linder_core::{
@@ -337,6 +338,9 @@ impl Inner {
         let column = Column::new();
         column.set_width(self.column_width.get());
         column.set_dir(dir.clone());
+        if let Some(previous) = self.slots.borrow().last() {
+            previous.column.set_open_folder(Some(dir.clone()));
+        }
         column.connect_drop(Rc::new({
             let weak = Rc::downgrade(self);
             move |files, dest, mode| {
@@ -460,6 +464,31 @@ impl Inner {
             let Some(slot) = slots.get(index) else { return };
             (slot.column.clone(), slot.column.selected_entries())
         };
+        // Picking things to drag leaves the columns after this one open (D-054).
+        let open_listed = self.open_folder_listed(index, &column);
+        let deeper = deeper_columns(column.gesture(), selection.len(), open_listed);
+        if deeper == Deeper::Wait {
+            return;
+        }
+        if deeper == Deeper::Keep {
+            // The first Ctrl-click adds to "where you are". That folder was not something
+            // picked, so it leaves the selection; it stays marked as open.
+            let open = self
+                .nav
+                .borrow()
+                .column(index)
+                .and_then(|c| c.selected().cloned());
+            if let Some(open) = open
+                && column.is_picking()
+                && selection.len() == 2
+                && selection.iter().any(|e| e.location == open)
+            {
+                self.suppress.set(true);
+                column.unselect_item(&open);
+                self.suppress.set(false);
+            }
+            return;
+        }
         // Several selected items open nothing, like no selection at all.
         let entry = match selection.as_slice() {
             [only] => Some(only.clone()),
@@ -485,7 +514,27 @@ impl Inner {
         self.notify_place_changed();
     }
 
+    fn has_deeper(&self, index: usize) -> bool {
+        self.slots.borrow().len() > index + 1
+    }
+
+    /// Whether the folder that the next column shows is still in the column at `index`.
+    fn open_folder_listed(&self, index: usize, column: &Column) -> bool {
+        let open = self
+            .nav
+            .borrow()
+            .column(index)
+            .and_then(|c| c.selected().cloned());
+        self.has_deeper(index) && open.is_some_and(|folder| column.position_of(&folder).is_some())
+    }
+
     fn truncate_columns(&self, keep: usize) {
+        let last_kept = keep
+            .checked_sub(1)
+            .and_then(|last| self.slots.borrow().get(last).map(|s| s.column.clone()));
+        if let Some(column) = last_kept {
+            column.set_open_folder(None);
+        }
         let removed: Vec<Slot> = self.slots.borrow_mut().split_off(keep);
         for slot in &removed {
             self.container.remove(slot.column.widget());
@@ -556,7 +605,11 @@ impl Inner {
         }
         self.suppress.set(false);
         if !waiting {
-            self.on_selection_changed(index);
+            // Items leaving this column (moved or trashed) must not close the ones after
+            // it, unless the open folder itself went.
+            if !self.open_folder_listed(index, &column) {
+                self.on_selection_changed(index);
+            }
         }
 
         if select_first.get() && !listing.is_empty() && column.selected_position().is_none() {

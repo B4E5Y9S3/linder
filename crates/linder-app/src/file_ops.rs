@@ -204,7 +204,7 @@ impl FileOps {
         match dest {
             Dest::Trash => self.start(Operation::Trash { items: files }),
             Dest::Folder(dest_dir) => {
-                let items = files
+                let items = linder_core::dnd::movable(&files, &dest_dir)
                     .into_iter()
                     .map(|src| TransferItem {
                         src,

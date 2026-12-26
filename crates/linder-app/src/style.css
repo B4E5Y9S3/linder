@@ -110,3 +110,9 @@ notebook.linder-tabs > header > tabs > tab {
   border-radius: 6px;
   padding: 4px 10px;
 }
+
+/* The folder whose contents the next column shows, when it is not selected */
+.linder-column listview > row:not(:selected) > box.linder-open-folder {
+  background-color: alpha(currentColor, 0.1);
+  border-radius: 6px;
+}
