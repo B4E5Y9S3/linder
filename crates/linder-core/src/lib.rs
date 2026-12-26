@@ -10,6 +10,7 @@ pub mod clipboard;
 pub mod dnd;
 pub mod entry;
 pub mod error;
+pub mod filemanager;
 pub mod keys;
 pub mod launch;
 pub mod listing;

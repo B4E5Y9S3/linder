@@ -25,6 +25,15 @@ pub fn cache_home() -> PathBuf {
     }
 }
 
+/// `$XDG_DATA_HOME`, where the user's own services and applications are registered.
+pub fn data_home() -> PathBuf {
+    let env = |k: &str| std::env::var_os(k);
+    match env("XDG_DATA_HOME") {
+        Some(v) if Path::new(&v).is_absolute() => PathBuf::from(v),
+        _ => home_from(&env).join(".local/share"),
+    }
+}
+
 /// Directory for settings: `$XDG_CONFIG_HOME/<app-id>/`.
 pub fn config_dir() -> PathBuf {
     app_dir(&|k| std::env::var_os(k), "XDG_CONFIG_HOME", ".config")

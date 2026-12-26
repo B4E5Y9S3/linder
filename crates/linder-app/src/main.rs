@@ -11,6 +11,7 @@ mod dnd;
 mod entry_object;
 mod errors;
 mod file_clipboard;
+mod file_manager;
 mod file_ops;
 mod i18n;
 mod icons;
@@ -47,6 +48,10 @@ OPTIONS:
         --debug      Log at debug level (file paths appear in logs at this level)
     -h, --help       Print this help
     -V, --version    Print the version
+        --use-as-file-manager
+                     Answer other programs' \"Show in folder\" with Linder, for this user
+        --undo-use-as-file-manager
+                     Leave that choice to the system again
 
 ENVIRONMENT:
     LINDER_LOG       Log filter, e.g. LINDER_LOG=linder_core=trace (overrides --debug)
@@ -69,6 +74,12 @@ fn parse_args(args: impl Iterator<Item = String>) -> Parsed {
     for arg in args {
         match arg.as_str() {
             "--debug" => debug = true,
+            "--use-as-file-manager" => return Parsed::Exit(file_manager::set_priority(true)),
+            "--undo-use-as-file-manager" => {
+                return Parsed::Exit(file_manager::set_priority(false));
+            }
+            // How the session bus starts us; GTK reads it.
+            "--gapplication-service" => paths.push(arg),
             "-h" | "--help" => {
                 print!("{USAGE}");
                 return Parsed::Exit(ExitCode::SUCCESS);

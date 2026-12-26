@@ -13,7 +13,7 @@ use linder_core::launch::{self, LaunchTab};
 use linder_core::{APP_ID, State, prefs};
 
 use crate::live_prefs::LivePrefs;
-use crate::{icons, style, window};
+use crate::{file_manager, icons, style, window};
 
 /// Runs the application until the last window closes. `arguments` are the folders and files
 /// named on the command line; GTK turns them into files and passes them to `open`.
@@ -27,9 +27,25 @@ pub fn run(backend: Rc<dyn Backend>, arguments: &[String]) -> ExitCode {
         &prefs::default_path(),
     )));
     let live = LivePrefs::start();
+    let show = {
+        let (backend, state, live) = (backend, state, live.clone());
+        Rc::new(
+            move |app: &gtk4::Application, opening: Vec<LaunchTab>, startup_id: &str| {
+                window::present(
+                    app,
+                    backend.clone(),
+                    state.clone(),
+                    live.clone(),
+                    opening,
+                    startup_id,
+                );
+            },
+        )
+    };
     app.connect_startup({
-        let live = live.clone();
-        move |_| {
+        let (live, show) = (live, show.clone());
+        move |app| {
+            file_manager::serve(app, show.clone());
             if let Some(display) = gdk::Display::default() {
                 icons::apply(&display, live.get().icon_theme);
                 style::install(&display);
@@ -46,15 +62,9 @@ pub fn run(backend: Rc<dyn Backend>, arguments: &[String]) -> ExitCode {
             });
         }
     });
-    let show = {
-        let (backend, state, live) = (backend, state, live);
-        Rc::new(move |app: &gtk4::Application, opening: Vec<LaunchTab>| {
-            window::present(app, backend.clone(), state.clone(), live.clone(), opening);
-        })
-    };
     app.connect_activate({
         let show = show.clone();
-        move |app| show(app, Vec::new())
+        move |app| show(app, Vec::new(), "")
     });
     app.connect_open(move |app, files, _| {
         let paths: Vec<PathBuf> = files
@@ -71,7 +81,7 @@ pub fn run(backend: Rc<dyn Backend>, arguments: &[String]) -> ExitCode {
         if skipped > 0 {
             tracing::warn!(skipped, "some of the paths do not exist");
         }
-        show(app, tabs);
+        show(app, tabs, "");
     });
     // GTK turns the paths into files; our own options were already handled.
     let mut gtk_args = vec![env!("CARGO_BIN_NAME").to_owned()];

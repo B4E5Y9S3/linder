@@ -268,3 +268,8 @@ So that files can be dragged from an earlier column into a folder further on, ex
 items, or sweeping a rectangle over one or more items leaves the columns after that one open. A plain click, or a click on empty space, still
 closes them. The open folder stays marked in grey, and leaves the selection when picking starts. A rectangle is acted on when it is let go,
 not while it moves. A dragged folder that holds the destination is left behind and the rest is moved or copied.
+
+## D-055 · Who answers "Show in folder" · Accepted · 2026-12-26
+Linder offers `org.freedesktop.FileManager1` whenever it runs, and waits in line if another program has the name. Its system service file has
+Linder's own name, so it never overwrites another file manager's. Priority is the user's choice: `--use-as-file-manager` writes a service file
+under `$XDG_DATA_HOME/dbus-1/services`, which the bus reads before the system's; `--undo-use-as-file-manager` removes it.

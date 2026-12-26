@@ -43,6 +43,8 @@ install-files:
 	install -Dm644 data/$(APP_ID).desktop $(SHARE)/applications/$(APP_ID).desktop
 	install -Dm644 data/icons/hicolor/scalable/apps/$(APP_ID).svg \
 		$(SHARE)/icons/hicolor/scalable/apps/$(APP_ID).svg
+	install -d $(SHARE)/dbus-1/services
+	sed 's|@BINDIR@|$(PREFIX)/bin|' data/$(APP_ID).FileManager1.service.in >$(SHARE)/dbus-1/services/$(APP_ID).FileManager1.service
 	install -d $(SHARE)/linder/icons
 	cp -R $(ICON_SRC) $(SHARE)/linder/icons/
 	install -Dm644 assets/icons/NOTICE-whitesur.md $(SHARE)/linder/icons/NOTICE-whitesur.md
@@ -58,6 +60,7 @@ uninstall:
 	rm -f $(DESTDIR)$(PREFIX)/bin/linder
 	rm -f $(SHARE)/applications/$(APP_ID).desktop
 	rm -f $(SHARE)/icons/hicolor/scalable/apps/$(APP_ID).svg
+	rm -f $(SHARE)/dbus-1/services/$(APP_ID).FileManager1.service
 	rm -rf $(SHARE)/linder
 	rm -rf $(SHARE)/licenses/linder
 ifeq ($(DESTDIR),)
