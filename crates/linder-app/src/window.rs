@@ -20,7 +20,7 @@ use crate::i18n::tr;
 use crate::live_prefs::LivePrefs;
 use crate::pathbar::{self, PathBar};
 use crate::sidebar::Sidebar;
-use crate::tabs::Tabs;
+use crate::tabs::{Tabs, WeakTabs};
 use crate::view_menu;
 
 const SIDEBAR_WIDTH: i32 = 210;
@@ -28,7 +28,62 @@ const SIDEBAR_WIDTH: i32 = 210;
 /// Shows a configuration in the view-options menu.
 type ShowOptions = Rc<dyn Fn(ListingConfig)>;
 
-/// Builds and presents a window with one tab showing the home directory.
+thread_local! {
+    /// The tabs of every open window, to add to one that is already there.
+    static WINDOWS: RefCell<Vec<(glib::WeakRef<gtk4::ApplicationWindow>, WeakTabs)>> =
+        const { RefCell::new(Vec::new()) };
+}
+
+/// Shows what another program asked for without getting in the way of what is open (D-056): tabs
+/// in the window used last, or, with no window, the saved session with these tabs added.
+pub fn show(
+    app: &gtk4::Application,
+    backend: Rc<dyn Backend>,
+    settings: Rc<RefCell<State>>,
+    live: LivePrefs,
+    opening: Vec<LaunchTab>,
+    startup_id: &str,
+) {
+    // GTK knows which window was focused last.
+    let found = app.active_window().and_then(|active| {
+        WINDOWS.with_borrow(|windows| {
+            windows.iter().find_map(|(window, tabs)| {
+                let window = window.upgrade().filter(|w| *w == active)?;
+                Some((window, tabs.upgrade()?))
+            })
+        })
+    });
+    let Some((window, tabs)) = found else {
+        present(app, backend, settings, live, opening, startup_id, true);
+        return;
+    };
+    add_tabs(&tabs, opening);
+    if !startup_id.is_empty() {
+        window.set_startup_id(startup_id);
+    }
+    window.present();
+    if let Some(view) = tabs.active_view() {
+        view.focus_first();
+    }
+}
+
+/// Adds a tab for each of `opening` and switches to the first of them.
+fn add_tabs(tabs: &Tabs, opening: Vec<LaunchTab>) {
+    let mut first = None;
+    for tab in opening {
+        tabs.add(Location::local(&tab.dir));
+        first = first.or_else(|| tabs.active_position());
+        if let (Some(view), Some(file)) = (tabs.active_view(), tab.select) {
+            view.reveal(Location::local(&tab.dir), Location::local(file), false);
+        }
+    }
+    if let Some(first) = first {
+        tabs.select(first);
+    }
+}
+
+/// Builds and presents a window. It shows `opening`, after the saved session if `keep_session`
+/// is set or there is nothing to open; with neither, one tab on the home directory.
 pub fn present(
     app: &gtk4::Application,
     backend: Rc<dyn Backend>,
@@ -36,6 +91,7 @@ pub fn present(
     live: LivePrefs,
     opening: Vec<LaunchTab>,
     startup_id: &str,
+    keep_session: bool,
 ) {
     let sidebar = Sidebar::new();
     let pathbar = PathBar::new();
@@ -398,41 +454,39 @@ pub fn present(
         }
     });
 
-    // Folders named on the command line replace the saved session.
-    let restored = if live.get().restore_session && opening.is_empty() {
+    // Folders named on the command line replace the saved session; ones another program asks
+    // for join it.
+    let restored = if live.get().restore_session && (keep_session || opening.is_empty()) {
         settings.borrow().session.clone()
     } else {
         None
     }
     .map(|saved| session::restore(&saved))
     .filter(|(tabs, _)| !tabs.is_empty());
-    let was_restored = restored.is_some();
-    match restored {
-        Some((saved_tabs, active)) => {
-            for saved in saved_tabs {
-                tabs.add(saved.place.root.clone());
-                if let Some(view) = tabs.active_view() {
-                    if !saved.place.path.is_empty() {
-                        view.go_to(saved.place.clone());
-                    }
-                    if let Some(selected) = saved.selected {
-                        view.reveal(saved.place.current_dir().clone(), selected, false);
-                    }
+    let asked = !opening.is_empty();
+    let was_restored = restored.is_some() && !asked;
+    if let Some((saved_tabs, active)) = restored {
+        for saved in saved_tabs {
+            tabs.add(saved.place.root.clone());
+            if let Some(view) = tabs.active_view() {
+                if !saved.place.path.is_empty() {
+                    view.go_to(saved.place.clone());
+                }
+                if let Some(selected) = saved.selected {
+                    view.reveal(saved.place.current_dir().clone(), selected, false);
                 }
             }
-            tabs.select(active);
         }
-        None if !opening.is_empty() => {
-            for tab in opening {
-                tabs.add(Location::local(&tab.dir));
-                if let (Some(view), Some(file)) = (tabs.active_view(), tab.select) {
-                    view.reveal(Location::local(&tab.dir), Location::local(file), false);
-                }
-            }
-            tabs.select(0);
-        }
-        None => tabs.add(Location::local(paths::home_dir())),
+        tabs.select(active);
     }
+    add_tabs(&tabs, opening);
+    if tabs.len() == 0 {
+        tabs.add(Location::local(paths::home_dir()));
+    }
+    WINDOWS.with_borrow_mut(|windows| {
+        windows.retain(|(window, _)| window.upgrade().is_some());
+        windows.push((window.downgrade(), tabs.downgrade()));
+    });
     window.present();
     if let Some(view) = tabs.active_view() {
         if was_restored {

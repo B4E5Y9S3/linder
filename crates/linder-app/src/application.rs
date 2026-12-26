@@ -27,11 +27,11 @@ pub fn run(backend: Rc<dyn Backend>, arguments: &[String]) -> ExitCode {
         &prefs::default_path(),
     )));
     let live = LivePrefs::start();
-    let show = {
-        let (backend, state, live) = (backend, state, live.clone());
+    let requested = {
+        let (backend, state, live) = (backend.clone(), state.clone(), live.clone());
         Rc::new(
             move |app: &gtk4::Application, opening: Vec<LaunchTab>, startup_id: &str| {
-                window::present(
+                window::show(
                     app,
                     backend.clone(),
                     state.clone(),
@@ -42,10 +42,23 @@ pub fn run(backend: Rc<dyn Backend>, arguments: &[String]) -> ExitCode {
             },
         )
     };
+    let show = {
+        let (backend, state, live) = (backend, state, live.clone());
+        Rc::new(move |app: &gtk4::Application, opening: Vec<LaunchTab>| {
+            window::present(
+                app,
+                backend.clone(),
+                state.clone(),
+                live.clone(),
+                opening,
+                "",
+                false,
+            );
+        })
+    };
     app.connect_startup({
-        let (live, show) = (live, show.clone());
         move |app| {
-            file_manager::serve(app, show.clone());
+            file_manager::serve(app, requested.clone());
             if let Some(display) = gdk::Display::default() {
                 icons::apply(&display, live.get().icon_theme);
                 style::install(&display);
@@ -64,7 +77,7 @@ pub fn run(backend: Rc<dyn Backend>, arguments: &[String]) -> ExitCode {
     });
     app.connect_activate({
         let show = show.clone();
-        move |app| show(app, Vec::new(), "")
+        move |app| show(app, Vec::new())
     });
     app.connect_open(move |app, files, _| {
         let paths: Vec<PathBuf> = files
@@ -81,7 +94,7 @@ pub fn run(backend: Rc<dyn Backend>, arguments: &[String]) -> ExitCode {
         if skipped > 0 {
             tracing::warn!(skipped, "some of the paths do not exist");
         }
-        show(app, tabs, "");
+        show(app, tabs);
     });
     // GTK turns the paths into files; our own options were already handled.
     let mut gtk_args = vec![env!("CARGO_BIN_NAME").to_owned()];
