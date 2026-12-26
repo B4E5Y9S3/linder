@@ -5,6 +5,13 @@ Versioning: Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-26
+
+### Bug Fixes
+
+- **core:** A dragged folder that holds the destination is left behind instead of blocking the drop
+- **app:** Picking items in an earlier column keeps the deeper columns open, so they can be dragged into them
+
 ## [0.1.2] - 2026-12-23
 
 ### Features
