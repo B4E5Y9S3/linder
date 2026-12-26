@@ -40,6 +40,7 @@ knows nothing about GIO's file/I-O side (it only uses GTK's own list-model types
 | `session` | Saving a window's tabs and bringing them back (D-046). |
 | `dnd` | What a drop means: move or copy, and which drops are refused (D-053). |
 | `filemanager` | What a "Show in folder" request opens, and the per-user service file (D-055). The app serves the D-Bus object. |
+| `picker` | What a file dialog request accepts, its type filters, and the line in the portal configuration (D-057). The app has the D-Bus service and the window. |
 | `tabs` | Which tab goes where: the index rules behind opening, closing and switching tabs. |
 | `keys` | Actions, accelerators and the checking of `[keys]`. |
 | `state` | What Linder remembers for itself: pins, window size. |

@@ -5,6 +5,7 @@ Record every crate here when it is added (purpose, where it is used). No depende
 | Crate | Used in | Purpose | Added in |
 |---|---|---|---|
 | `gtk4` (gtk4-rs 0.11, feature `v4_14`) | app | GUI toolkit | 0.0.1 |
+| `gdk4-wayland` (0.11, feature `v4_10`) | app | Keep the file picker attached to the window of the program that asked (xdg-foreign) | 0.2.0 |
 | `gio` (0.22; `glib` comes through its re-export) | core (`backend::gio` only, feature `backend-gio`); the app uses GTK's re-exports for list models, `Application` and the main loop | I/O backend; glib main context to drive futures | 0.0.1 |
 | `futures` | core, app | Runtime-agnostic async, streams | 0.0.1 |
 | `thiserror` | core | `CoreError` | 0.0.1 |
