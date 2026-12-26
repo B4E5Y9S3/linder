@@ -17,11 +17,14 @@ mutation starts only after the read-only half is solid.
 | 0.1.0 | Polish and bug-fix release (no new features) | built, awaiting owner verification | [steps/0.1.0-early-release.md](steps/0.1.0-early-release.md) |
 | 0.1.1 | Arch package built from `cargo build --release` (no AUR yet) | built, awaiting owner verification | [steps/0.1.1-arch-packaging.md](steps/0.1.1-arch-packaging.md) |
 | 0.1.2 | Drag and drop (within Linder and with other apps) | built, awaiting owner verification | [steps/0.1.2-drag-and-drop.md](steps/0.1.2-drag-and-drop.md) |
+| 0.1.3 | Fix: picking items in an earlier column keeps the deeper columns (D-054) | built, awaiting owner verification | [steps/0.1.2-drag-and-drop.md](steps/0.1.2-drag-and-drop.md) |
+| 0.1.4 | "Show in folder" for other apps (`org.freedesktop.FileManager1`) | agreed, not started | |
+| 0.2.0 | File picker for other apps (XDG desktop portal) | agreed, not started | |
 
 ## After 0.1.0 (not scheduled)
-Quick Look (0.2.0 target), `FileManager1` D-Bus interface, more preview providers (text, PDF,
+Quick Look, more preview providers (text, PDF,
 media), AUR packages (`linder`, `linder-git`) and an Arch CI job, Spotlight-like search, network/MTP locations, tags, undo, Flatpak and other distributions'
-packaging, `org.freedesktop.portal.FileChooser` backend. (Arch packaging and drag-and-drop were
+packaging. (Arch packaging and drag-and-drop were
 moved up to 0.1.1 and 0.1.2 by the owner on 2026-12-21.)
 
 Ideas to think about later (no plan): archive extraction and compression as jobs in the progress panel,
