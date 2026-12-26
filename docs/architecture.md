@@ -39,6 +39,7 @@ knows nothing about GIO's file/I-O side (it only uses GTK's own list-model types
 | `prefs` | The settings the user edits: per-value validation, issues, diff, template (D-043, D-044). |
 | `session` | Saving a window's tabs and bringing them back (D-046). |
 | `dnd` | What a drop means: move or copy, and which drops are refused (D-053). |
+| `filemanager` | What a "Show in folder" request opens, and the per-user service file (D-055). The app serves the D-Bus object. |
 | `tabs` | Which tab goes where: the index rules behind opening, closing and switching tabs. |
 | `keys` | Actions, accelerators and the checking of `[keys]`. |
 | `state` | What Linder remembers for itself: pins, window size. |
@@ -101,4 +102,4 @@ system icon theme (setting arrives in 0.0.7).
 ## Out of scope for 0.1.0
 
 Drag-and-drop, Spotlight-like search, Quick Look (0.2.0), tags, undo, network/MTP locations,
-`org.freedesktop.FileManager1` D-Bus interface (right after 0.1.0), Flatpak/AUR packaging.
+Flatpak/AUR packaging.
