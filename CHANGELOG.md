@@ -5,6 +5,13 @@ Versioning: Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-26
+
+### Features
+
+- **core:** Add the rules of a file picker: what can be chosen, type filters, and the portal configuration
+- **app:** Choose files for other programs as an XDG desktop portal backend, enabled with `--use-as-file-picker`
+
 ## [0.1.5] - 2026-12-26
 
 ### Bug Fixes
