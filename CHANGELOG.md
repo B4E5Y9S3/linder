@@ -5,6 +5,12 @@ Versioning: Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-12-26
+
+### Bug Fixes
+
+- **app:** "Show in folder" adds a tab to the open window, and keeps the saved tabs when it has to start Linder
+
 ## [0.1.4] - 2026-12-26
 
 ### Features
