@@ -5,6 +5,13 @@ Versioning: Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-26
+
+### Features
+
+- **core:** Add the rules for what a "Show in folder" request opens
+- **app:** Answer other programs' "Show in folder" (`org.freedesktop.FileManager1`), with `--use-as-file-manager` to give Linder priority
+
 ## [0.1.3] - 2026-12-26
 
 ### Bug Fixes
