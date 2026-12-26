@@ -58,7 +58,10 @@ pub fn add_source(widget: &impl IsA<gtk4::Widget>, files: impl Fn() -> Vec<Locat
             ))
         }
     });
-    source.connect_drag_begin(move |_, drag| {
+    source.connect_drag_begin(move |source, drag| {
+        // The press has become a drag. Without this the list would still take the release for a
+        // click, select only this row and close the columns the files are being dragged into.
+        source.set_state(gtk4::EventSequenceState::Claimed);
         let locations = dragged.borrow();
         let text = match locations.as_slice() {
             [one] => one.display_name(),
@@ -154,6 +157,8 @@ fn decide(target: &gtk4::DropTarget, dest: &Dest, files: Option<&[Location]>) ->
         // Trashing is moving, whatever the keys say.
         Dest::Trash => intent.move_offered.then_some(Mode::Move),
         Dest::Folder(dir) => {
+            let files = files.map(|files| dnd::movable(files, dir));
+            let files = files.as_deref();
             let same = files.is_some_and(|files| dnd::same_device(files, dir));
             let mode = dnd::choose_mode(intent, same)?;
             match files {

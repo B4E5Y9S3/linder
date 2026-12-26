@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 use gtk4::prelude::*;
 use gtk4::{gio, pango};
+use linder_core::dnd::Gesture;
 use linder_core::transfer::Mode;
 use linder_core::{Entry, EntryKind, Listing, ListingChange, Location, Scheme, mime};
 
@@ -164,6 +165,12 @@ pub struct Column {
     /// The folder this column lists.
     dir: Dir,
     dnd: DndCallbacks,
+    /// Where a rectangle swept over the list has got to.
+    sweep: Rc<Cell<Option<Gesture>>>,
+    /// The modifiers of the last click or key in the list: Ctrl or Shift extend a selection.
+    modifiers: Rc<Cell<gtk4::gdk::ModifierType>>,
+    /// The folder that the next column shows.
+    open_folder: Dir,
     /// Every row widget ever made, to find the one showing a given entry.
     items: Rc<RefCell<Vec<gtk4::glib::WeakRef<gtk4::ListItem>>>>,
 }
@@ -179,6 +186,7 @@ impl Column {
         let menu: Rc<RefCell<Option<MenuCallback>>> = Rc::new(RefCell::new(None));
         let edit: EditState = Rc::default();
         let dir: Dir = Rc::default();
+        let open_folder: Dir = Rc::default();
         let callbacks = DndCallbacks::default();
         let items: Rc<RefCell<Vec<gtk4::glib::WeakRef<gtk4::ListItem>>>> = Rc::default();
         let factory = gtk4::SignalListItemFactory::new();
@@ -218,6 +226,7 @@ impl Column {
             }
         });
         let bind_edit = edit.clone();
+        let bind_open = open_folder.clone();
         factory.connect_bind(move |_, item| {
             let Some(item) = item.downcast_ref::<gtk4::ListItem>() else {
                 return;
@@ -230,6 +239,7 @@ impl Column {
             };
             bind_row(&row, &object.entry());
             show_editor(&row, &object.location(), &bind_edit);
+            mark_open(&row, &object.location(), &bind_open);
         });
 
         let list = gtk4::ListView::new(Some(selection.clone()), Some(factory));
@@ -280,7 +290,17 @@ impl Column {
         overlay.set_vexpand(true);
         overlay.set_child(Some(&scrolled));
         overlay.add_overlay(&lasso);
-        wire_lasso(&list, &selection, &items, &overlay, &lasso);
+        let modifiers = track_modifiers(&list);
+        let sweep: Rc<Cell<Option<Gesture>>> = Rc::default();
+        wire_lasso(
+            &list,
+            &selection,
+            &items,
+            &overlay,
+            &lasso,
+            &sweep,
+            &open_folder,
+        );
 
         let error = message_label("error");
         let notice = message_label("warning");
@@ -308,6 +328,9 @@ impl Column {
             edit,
             dir,
             dnd: callbacks,
+            sweep,
+            modifiers,
+            open_folder,
             items,
         }
     }
@@ -353,7 +376,45 @@ impl Column {
             .and_then(|item| item.child().and_downcast::<gtk4::Box>())
     }
 
-    /// Calls `f` when a row is activated (double click).
+    /// What is changing the selection right now.
+    pub fn gesture(&self) -> Gesture {
+        let extending = self.modifiers.get().intersects(
+            gtk4::gdk::ModifierType::CONTROL_MASK | gtk4::gdk::ModifierType::SHIFT_MASK,
+        );
+        self.sweep.get().unwrap_or(if extending {
+            Gesture::Extend
+        } else {
+            Gesture::Replace
+        })
+    }
+
+    /// Whether only Ctrl is held: picking items one at a time.
+    pub fn is_picking(&self) -> bool {
+        let held = self.modifiers.get();
+        held.contains(gtk4::gdk::ModifierType::CONTROL_MASK)
+            && !held.contains(gtk4::gdk::ModifierType::SHIFT_MASK)
+    }
+
+    /// Takes one item out of the selection.
+    pub fn unselect_item(&self, location: &Location) {
+        if let Some(position) = self.position_of(location) {
+            self.selection.unselect_item(position);
+        }
+    }
+
+    /// Marks the folder whose contents the next column shows, or none.
+    pub fn set_open_folder(&self, folder: Option<Location>) {
+        *self.open_folder.borrow_mut() = folder;
+        for item in self.items.borrow().iter().filter_map(|item| item.upgrade()) {
+            if let (Some(object), Some(row)) = (
+                item.item().and_downcast::<EntryObject>(),
+                item.child().and_downcast::<gtk4::Box>(),
+            ) {
+                mark_open(&row, &object.location(), &self.open_folder);
+            }
+        }
+    }
+
     pub fn set_dir(&self, dir: Location) {
         *self.dir.borrow_mut() = Some(dir);
     }
@@ -368,6 +429,7 @@ impl Column {
         *self.dnd.spring.borrow_mut() = Some(Rc::new(f));
     }
 
+    /// Calls `f` when a row is activated (double click).
     pub fn connect_activate(&self, f: impl Fn(u32) + 'static) {
         self.list.connect_activate(move |_, position| f(position));
     }
@@ -681,6 +743,40 @@ fn bind_row(row: &gtk4::Box, entry: &Entry) {
     }
 }
 
+/// Remembers which modifiers the last press in the list had.
+fn track_modifiers(list: &gtk4::ListView) -> Rc<Cell<gtk4::gdk::ModifierType>> {
+    let held = Rc::new(Cell::new(gtk4::gdk::ModifierType::empty()));
+    let click = gtk4::GestureClick::builder()
+        .button(1)
+        .propagation_phase(gtk4::PropagationPhase::Capture)
+        .build();
+    click.connect_pressed({
+        let held = held.clone();
+        move |gesture, _, _, _| held.set(gesture.current_event_state())
+    });
+    list.add_controller(click);
+    let keys = gtk4::EventControllerKey::new();
+    keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
+    keys.connect_key_pressed({
+        let held = held.clone();
+        move |_, _, _, state| {
+            held.set(state);
+            gtk4::glib::Propagation::Proceed
+        }
+    });
+    list.add_controller(keys);
+    held
+}
+
+/// The open folder stands out quietly, apart from the selection.
+fn mark_open(row: &gtk4::Box, location: &Location, open: &Dir) {
+    if open.borrow().as_ref() == Some(location) {
+        row.add_css_class("linder-open-folder");
+    } else {
+        row.remove_css_class("linder-open-folder");
+    }
+}
+
 /// The bound row at each position, with its bounds inside `list`.
 fn visible_rows(items: &RowRegistry, list: &gtk4::ListView) -> Vec<(u32, gtk4::graphene::Rect)> {
     items
@@ -705,6 +801,8 @@ fn wire_lasso(
     items: &RowRegistry,
     overlay: &gtk4::Overlay,
     lasso: &gtk4::Box,
+    sweep: &Rc<Cell<Option<Gesture>>>,
+    open_folder: &Dir,
 ) {
     let held: Rc<RefCell<Vec<u32>>> = Rc::default();
     let drag = gtk4::GestureDrag::builder()
@@ -712,8 +810,14 @@ fn wire_lasso(
         .propagation_phase(gtk4::PropagationPhase::Capture)
         .build();
     drag.connect_drag_begin({
-        let (list, selection, items, held) =
-            (list.clone(), selection.clone(), items.clone(), held.clone());
+        let (list, selection, items, held, sweep, open_folder) = (
+            list.clone(),
+            selection.clone(),
+            items.clone(),
+            held.clone(),
+            sweep.clone(),
+            open_folder.clone(),
+        );
         move |gesture, x, y| {
             let point = gtk4::graphene::Point::new(x as f32, y as f32);
             if visible_rows(&items, &list)
@@ -724,11 +828,21 @@ fn wire_lasso(
                 gesture.set_state(gtk4::EventSequenceState::Denied);
                 return;
             }
+            sweep.set(Some(Gesture::Sweeping));
             let extend = gesture.current_event_state().intersects(
                 gtk4::gdk::ModifierType::CONTROL_MASK | gtk4::gdk::ModifierType::SHIFT_MASK,
             );
             let bitset = selection.selection();
-            *held.borrow_mut() = if extend {
+            // As with Ctrl-click: a selection that is only the open folder is where one is,
+            // not something picked, so the sweep does not add to it.
+            let only_open = bitset.size() == 1
+                && selection
+                    .item(bitset.nth(0))
+                    .and_downcast::<EntryObject>()
+                    .is_some_and(|object| {
+                        open_folder.borrow().as_ref() == Some(&object.location())
+                    });
+            *held.borrow_mut() = if extend && !only_open {
                 (0..bitset.size()).map(|i| bitset.nth(i as u32)).collect()
             } else {
                 selection.unselect_all();
@@ -772,8 +886,16 @@ fn wire_lasso(
         }
     });
     drag.connect_drag_end({
-        let lasso = lasso.clone();
-        move |_, _, _| lasso.set_visible(false)
+        let (lasso, selection, sweep) = (lasso.clone(), selection.clone(), sweep.clone());
+        move |_, _, _| {
+            lasso.set_visible(false);
+            // The sweep is over: say once more what is selected, so that it is acted on.
+            if sweep.get().is_some() {
+                sweep.set(Some(Gesture::Swept));
+                selection.selection_changed(0, selection.n_items());
+                sweep.set(None);
+            }
+        }
     });
     list.add_controller(drag);
 }

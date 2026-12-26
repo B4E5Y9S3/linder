@@ -262,3 +262,9 @@ plugin and downloads nothing. The AppImage relies on the host's GTK.
 Within one drive a drop moves, across drives it copies; Ctrl copies, Shift moves, and only what the source offers is used. Dropping on the
 Trash trashes. A folder cannot be dropped into itself, and moving into the folder a file is already in is refused. Drops use the same jobs as
 paste. Nothing is dragged out of the Trash.
+
+## D-054 · Picking items keeps the deeper columns · Accepted · 2026-12-26
+So that files can be dragged from an earlier column into a folder further on, extending a selection (Ctrl or Shift), selecting several
+items, or sweeping a rectangle over one or more items leaves the columns after that one open. A plain click, or a click on empty space, still
+closes them. The open folder stays marked in grey, and leaves the selection when picking starts. A rectangle is acted on when it is let go,
+not while it moves. A dragged folder that holds the destination is left behind and the rest is moved or copied.
