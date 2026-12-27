@@ -19,6 +19,7 @@ pub mod mime;
 pub mod navigation;
 pub mod ops;
 pub mod paths;
+pub mod picker;
 pub mod pool;
 pub mod prefs;
 pub mod preview;

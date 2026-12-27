@@ -45,6 +45,8 @@ install-files:
 		$(SHARE)/icons/hicolor/scalable/apps/$(APP_ID).svg
 	install -d $(SHARE)/dbus-1/services
 	sed 's|@BINDIR@|$(PREFIX)/bin|' data/$(APP_ID).FileManager1.service.in >$(SHARE)/dbus-1/services/$(APP_ID).FileManager1.service
+	sed 's|@BINDIR@|$(PREFIX)/bin|' data/org.freedesktop.impl.portal.desktop.linder.service.in >$(SHARE)/dbus-1/services/org.freedesktop.impl.portal.desktop.linder.service
+	install -Dm644 data/linder.portal $(SHARE)/xdg-desktop-portal/portals/linder.portal
 	install -d $(SHARE)/linder/icons
 	cp -R $(ICON_SRC) $(SHARE)/linder/icons/
 	install -Dm644 assets/icons/NOTICE-whitesur.md $(SHARE)/linder/icons/NOTICE-whitesur.md
@@ -61,6 +63,7 @@ uninstall:
 	rm -f $(SHARE)/applications/$(APP_ID).desktop
 	rm -f $(SHARE)/icons/hicolor/scalable/apps/$(APP_ID).svg
 	rm -f $(SHARE)/dbus-1/services/$(APP_ID).FileManager1.service
+	rm -f $(SHARE)/dbus-1/services/org.freedesktop.impl.portal.desktop.linder.service $(SHARE)/xdg-desktop-portal/portals/linder.portal
 	rm -rf $(SHARE)/linder
 	rm -rf $(SHARE)/licenses/linder
 ifeq ($(DESTDIR),)

@@ -47,7 +47,7 @@ struct Inner {
     view_source: RefCell<Option<ViewSource>>,
     /// Opens a folder in a new tab, set by the window.
     new_tab: RefCell<Option<NewTab>>,
-    window: glib::WeakRef<gtk4::ApplicationWindow>,
+    window: glib::WeakRef<gtk4::Window>,
     sidebar: Sidebar,
     settings: Rc<RefCell<State>>,
     prefs: LivePrefs,
@@ -60,7 +60,7 @@ pub struct FileOps(Rc<Inner>);
 impl FileOps {
     pub fn new(
         backend: &Rc<dyn Backend>,
-        window: &gtk4::ApplicationWindow,
+        window: &impl IsA<gtk4::Window>,
         sidebar: &Sidebar,
         settings: &Rc<RefCell<State>>,
         prefs: &LivePrefs,
@@ -69,11 +69,11 @@ impl FileOps {
             backend: backend.clone(),
             jobs: Jobs::default(),
             panel: JobsPanel::new(),
-            clipboard: FileClipboard::new(window.clipboard()),
+            clipboard: FileClipboard::new(window.upcast_ref::<gtk4::Window>().clipboard()),
             dialogs: RefCell::default(),
             view_source: RefCell::new(None),
             new_tab: RefCell::new(None),
-            window: window.downgrade(),
+            window: window.upcast_ref::<gtk4::Window>().downgrade(),
             sidebar: sidebar.clone(),
             settings: settings.clone(),
             prefs: prefs.clone(),

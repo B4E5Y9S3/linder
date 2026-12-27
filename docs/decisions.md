@@ -278,3 +278,9 @@ under `$XDG_DATA_HOME/dbus-1/services`, which the bus reads before the system's;
 A request over `org.freedesktop.FileManager1` adds tabs to the window used last. With no window it opens one with the saved session (if
 restore is on) and adds the tabs to it, so that closing the window does not replace the session with only what was asked for. This applies to
 requests from other programs; the command line still follows D-047.
+
+## D-057 · The file picker · Accepted · 2026-12-26
+An XDG desktop portal backend for `org.freedesktop.impl.portal.FileChooser`, in its own process (`linder --file-picker-service`) with its
+own application ID, `io.github.B4E5Y9S3.Linder.FilePicker`, so window rules can single it out. It reuses the columns view and only acts on
+opening, New Folder and renaming; trashing, pasting and drops do nothing there. It does not touch the session. Choosing it is the user's
+decision: `--use-as-file-picker` edits the user's `hyprland-portals.conf`.

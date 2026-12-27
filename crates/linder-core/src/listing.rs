@@ -86,14 +86,47 @@ pub enum ListingChange {
     },
 }
 
+/// A condition an entry must meet to be listed, besides not being hidden.
+pub type EntryFilter = Rc<dyn Fn(&Entry) -> bool>;
+
+#[derive(Clone)]
+struct Filter(EntryFilter);
+
+impl std::fmt::Debug for Filter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Filter")
+    }
+}
+
 #[derive(Debug)]
 struct Inner {
+    filter: Option<Filter>,
     config: ListingConfig,
     /// Visible entries, sorted. Shared pointers keep merging large batches cheap: moving an
     /// entry around the vector moves 8 bytes, not the whole entry.
     visible: Vec<Rc<Entry>>,
-    /// Hidden entries held back while `show_hidden` is false (unsorted).
+    /// Hidden or filtered out entries (unsorted).
     held_back: Vec<Entry>,
+}
+
+impl Inner {
+    fn shows(&self, entry: &Entry) -> bool {
+        (self.config.show_hidden || !entry.hidden)
+            && self.filter.as_ref().is_none_or(|f| (f.0)(entry))
+    }
+
+    /// Sorts everything out again after the filter or the hidden setting changed.
+    fn repartition(&mut self) {
+        let mut all = std::mem::take(&mut self.held_back);
+        all.extend(
+            std::mem::take(&mut self.visible)
+                .into_iter()
+                .map(Rc::unwrap_or_clone),
+        );
+        let (visible, held): (Vec<_>, Vec<_>) = all.into_iter().partition(|e| self.shows(e));
+        self.visible = visible.into_iter().map(Rc::new).collect();
+        self.held_back = held;
+    }
 }
 
 /// A directory's sorted and filtered entries. See the module documentation.
@@ -104,6 +137,7 @@ impl Listing {
     /// An empty listing.
     pub fn new(config: ListingConfig) -> Self {
         Self(Rc::new(RefCell::new(Inner {
+            filter: None,
             config,
             visible: Vec::new(),
             held_back: Vec::new(),
@@ -179,18 +213,19 @@ impl Listing {
         }
         inner.config = new;
         let config = new;
-        if new.show_hidden && !old.show_hidden {
-            let held = std::mem::take(&mut inner.held_back);
-            inner.visible.extend(held.into_iter().map(Rc::new));
-        } else if !new.show_hidden && old.show_hidden {
-            let all = std::mem::take(&mut inner.visible);
-            let (visible, held): (Vec<_>, Vec<_>) = all.into_iter().partition(|e| !e.hidden);
-            inner.visible = visible;
-            inner.held_back = held
-                .into_iter()
-                .map(|e| Rc::try_unwrap(e).unwrap_or_else(|shared| (*shared).clone()))
-                .collect();
+        if new.show_hidden != old.show_hidden {
+            inner.repartition();
         }
+        inner.visible.sort_by(|a, b| compare(&config, a, b));
+        vec![ListingChange::Reset]
+    }
+
+    /// Lists only the entries that `filter` accepts, or all again with `None`.
+    pub fn set_filter(&self, filter: Option<EntryFilter>) -> Vec<ListingChange> {
+        let mut inner = self.0.borrow_mut();
+        inner.filter = filter.map(Filter);
+        inner.repartition();
+        let config = inner.config;
         inner.visible.sort_by(|a, b| compare(&config, a, b));
         vec![ListingChange::Reset]
     }
@@ -203,9 +238,7 @@ impl Listing {
         let mut inner = self.0.borrow_mut();
         let config = inner.config;
 
-        let (mut shown, held): (Vec<_>, Vec<_>) = batch
-            .into_iter()
-            .partition(|e| config.show_hidden || !e.hidden);
+        let (mut shown, held): (Vec<_>, Vec<_>) = batch.into_iter().partition(|e| inner.shows(e));
         inner.held_back.extend(held);
         if shown.is_empty() {
             return Vec::new();
@@ -266,7 +299,7 @@ impl Listing {
     pub fn upsert(&self, entry: Entry) -> Vec<ListingChange> {
         let mut inner = self.0.borrow_mut();
         let config = inner.config;
-        let shown = config.show_hidden || !entry.hidden;
+        let shown = inner.shows(&entry);
         let visible_at = inner
             .visible
             .iter()
@@ -811,5 +844,18 @@ mod timing {
         }
         eprintln!("50k entries in batches of 128: {:?}", start.elapsed());
         assert_eq!(listing.len(), 50_000);
+    }
+
+    #[test]
+    fn a_filter_hides_entries_and_gives_them_back() {
+        use crate::entry::EntryKind;
+        let file = |p: &str| Entry::new(Location::local(p), EntryKind::File);
+        let listing = Listing::new(ListingConfig::default());
+        listing.set_filter(Some(Rc::new(|e: &Entry| e.display_name != "b")));
+        listing.insert_batch(vec![file("/a"), file("/b")]);
+        listing.upsert(file("/c"));
+        assert_eq!(listing.len(), 2);
+        listing.set_filter(None);
+        assert_eq!(listing.len(), 3);
     }
 }

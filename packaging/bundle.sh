@@ -75,6 +75,8 @@ cp -a $stage/. %{buildroot}/
 /usr/bin/linder
 /usr/share/applications/$app_id.desktop
 /usr/share/dbus-1/services/$app_id.FileManager1.service
+/usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.linder.service
+/usr/share/xdg-desktop-portal/portals/linder.portal
 /usr/share/icons/hicolor/scalable/apps/$app_id.svg
 /usr/share/linder
 /usr/share/licenses/linder

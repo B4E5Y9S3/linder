@@ -34,6 +34,15 @@ pub fn data_home() -> PathBuf {
     }
 }
 
+/// `$XDG_CONFIG_HOME` itself, for the configuration of other components.
+pub fn config_home() -> PathBuf {
+    let env = |k: &str| std::env::var_os(k);
+    match env("XDG_CONFIG_HOME") {
+        Some(v) if Path::new(&v).is_absolute() => PathBuf::from(v),
+        _ => home_from(&env).join(".config"),
+    }
+}
+
 /// Directory for settings: `$XDG_CONFIG_HOME/<app-id>/`.
 pub fn config_dir() -> PathBuf {
     app_dir(&|k| std::env::var_os(k), "XDG_CONFIG_HOME", ".config")

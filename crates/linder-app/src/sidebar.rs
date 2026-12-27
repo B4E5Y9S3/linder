@@ -25,6 +25,8 @@ struct State {
     volumes: Vec<Volume>,
     /// The location whose row is highlighted.
     current: Option<Location>,
+    /// Set where the trash has no business, as in the file picker.
+    without_trash: bool,
 }
 
 struct Inner {
@@ -101,6 +103,11 @@ impl Sidebar {
     pub fn set_favorites(&self, favorites: Vec<Favorite>) {
         self.inner.state.borrow_mut().favorites = favorites;
         self.rebuild();
+    }
+
+    /// Leaves the trash out from the next rebuild on; call before filling the sidebar.
+    pub fn hide_trash(&self) {
+        self.inner.state.borrow_mut().without_trash = true;
     }
 
     /// Sets the pinned folders.
@@ -214,13 +221,15 @@ impl Sidebar {
                 .then(|| self.eject_button(&volume.id, &volume.name));
             self.add_row_with_themed_icon(&mut targets, volume, eject);
         }
-        self.add_row(
-            &mut targets,
-            "user-trash-symbolic",
-            &tr("Trash"),
-            Location::trash(),
-            None,
-        );
+        if !state.without_trash {
+            self.add_row(
+                &mut targets,
+                "user-trash-symbolic",
+                &tr("Trash"),
+                Location::trash(),
+                None,
+            );
+        }
         drop(state);
 
         *inner.targets.borrow_mut() = targets;
