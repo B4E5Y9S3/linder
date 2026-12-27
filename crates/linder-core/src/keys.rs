@@ -32,11 +32,13 @@ pub enum Action {
     GoToTab(u8),
     /// Move the focus between the sidebar and the folder columns.
     SwitchPane,
+    /// Type a path in the path bar.
+    EditLocation,
 }
 
 impl Action {
     /// Every action, in the order conflicts are reported.
-    pub const ALL: [Action; 29] = [
+    pub const ALL: [Action; 30] = [
         Action::ColumnNext,
         Action::ColumnPrevious,
         Action::Back,
@@ -66,6 +68,7 @@ impl Action {
         Action::GoToTab(8),
         Action::GoToTab(9),
         Action::SwitchPane,
+        Action::EditLocation,
     ];
 
     /// The name used in `settings.toml`.
@@ -91,6 +94,7 @@ impl Action {
             Self::NextTab => "next_tab",
             Self::PreviousTab => "previous_tab",
             Self::SwitchPane => "switch_pane",
+            Self::EditLocation => "edit_location",
             Self::GoToTab(n) => {
                 const NAMES: [&str; 9] = [
                     "tab_1", "tab_2", "tab_3", "tab_4", "tab_5", "tab_6", "tab_7", "tab_8", "tab_9",
@@ -110,6 +114,7 @@ impl Action {
                 | Self::PreviousTab
                 | Self::GoToTab(_)
                 | Self::SwitchPane
+                | Self::EditLocation
         )
     }
 
@@ -140,6 +145,7 @@ impl Action {
             Self::NextTab => &["<Ctrl>Tab", "<Ctrl>Page_Down"],
             Self::PreviousTab => &["<Ctrl><Shift>Tab", "<Ctrl>Page_Up"],
             Self::SwitchPane => &["F6"],
+            Self::EditLocation => &["<Ctrl>l"],
             Self::GoToTab(n) => {
                 const KEYS: [&str; 9] = [
                     "<Alt>1", "<Alt>2", "<Alt>3", "<Alt>4", "<Alt>5", "<Alt>6", "<Alt>7", "<Alt>8",

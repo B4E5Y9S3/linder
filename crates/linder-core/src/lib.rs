@@ -17,6 +17,7 @@ pub mod listing;
 pub mod location;
 pub mod mime;
 pub mod navigation;
+pub mod open;
 pub mod ops;
 pub mod paths;
 pub mod picker;
@@ -31,6 +32,7 @@ pub mod terminal;
 pub mod thumbs;
 pub mod transfer;
 pub mod typeahead;
+pub mod typed_path;
 
 #[cfg(test)]
 mod testutil;

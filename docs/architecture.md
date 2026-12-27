@@ -41,6 +41,8 @@ knows nothing about GIO's file/I-O side (it only uses GTK's own list-model types
 | `dnd` | What a drop means: move or copy, and which drops are refused (D-053). |
 | `filemanager` | What a "Show in folder" request opens, and the per-user service file (D-055). The app serves the D-Bus object. |
 | `picker` | What a file dialog request accepts, its type filters, and the line in the portal configuration (D-057). The app has the D-Bus service and the window. |
+| `typed_path` | What a path typed into the path bar means, and Tab completion (D-058). |
+| `open` | Which application gets which of several files (D-059). |
 | `tabs` | Which tab goes where: the index rules behind opening, closing and switching tabs. |
 | `keys` | Actions, accelerators and the checking of `[keys]`. |
 | `state` | What Linder remembers for itself: pins, window size. |

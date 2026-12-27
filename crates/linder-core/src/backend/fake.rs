@@ -599,11 +599,14 @@ impl Apps for FakeBackend {
 
     fn open(
         &self,
-        item: &Location,
+        items: &[Location],
         _app: Option<&str>,
         _terminal: Option<&[std::ffi::OsString]>,
     ) -> UnitFuture {
-        done(self.existing(item).and(Err(CoreError::Unsupported)))
+        let found = items
+            .iter()
+            .try_for_each(|item| self.existing(item).map(drop));
+        done(found.and(Err(CoreError::Unsupported)))
     }
 
     fn open_terminal(

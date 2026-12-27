@@ -170,8 +170,12 @@ pub trait Apps {
     /// Opens a file with the given application, or with the default one. Fails with
     /// `Unsupported` when no application can open it. Applications that run in a terminal
     /// are started inside `terminal` (see [`crate::terminal::command`]).
-    fn open(&self, item: &Location, app: Option<&str>, terminal: Option<&[OsString]>)
-    -> UnitFuture;
+    fn open(
+        &self,
+        items: &[Location],
+        app: Option<&str>,
+        terminal: Option<&[OsString]>,
+    ) -> UnitFuture;
 
     /// Starts `command` (program first) with `dir` as its working directory.
     fn open_terminal(&self, dir: &Location, command: &[OsString]) -> Result<(), CoreError>;

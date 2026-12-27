@@ -50,6 +50,7 @@ applied: the bindings in use stay, and the banner says why.
 | `previous_tab` | `<Ctrl><Shift>Tab`, `<Ctrl>Page_Up` |
 | `tab_1` to `tab_9` | `<Alt>1` to `<Alt>9` |
 | `switch_pane` | `F6` |
+| `edit_location` | `<Ctrl>l` |
 
 Up, Down, type-ahead and the keys of the selection (Shift+arrows, Ctrl+A) belong to the list and are not configurable.
 

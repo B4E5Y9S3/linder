@@ -36,7 +36,7 @@ const HISTORY_SETTLE: Duration = Duration::from_millis(500);
 
 /// Something the user asked for that the view itself does not carry out.
 pub enum Action {
-    Open(Entry),
+    Open(Vec<Entry>),
     Rename {
         item: Location,
         name: String,
@@ -436,7 +436,7 @@ impl Inner {
                     && !entry.is_dir_like()
                     && entry.location.scheme() != Scheme::Trash
                 {
-                    inner.act(Action::Open(entry));
+                    inner.act(Action::Open(vec![entry]));
                 }
             }
         });
@@ -862,18 +862,19 @@ impl Inner {
             KeyAction::ColumnPrevious => self.focus_parent(),
             KeyAction::Back => self.go_back(),
             KeyAction::Forward => self.go_forward(),
-            // Opens every selected file; a folder is entered by selecting only it.
+            // Opens the selected files together; a folder is entered by selecting only it.
+            // A mix of the two has no one sensible meaning.
             KeyAction::Open => {
-                let files: Vec<Entry> = self
-                    .selected_all(active)
-                    .into_iter()
+                let selected = self.selected_all(active);
+                let files: Vec<Entry> = selected
+                    .iter()
                     .filter(|e| !e.is_dir_like() && e.location.scheme() != Scheme::Trash)
+                    .cloned()
                     .collect();
                 if files.is_empty() {
                     self.enter_selected();
-                }
-                for entry in files {
-                    self.act(Action::Open(entry));
+                } else if files.len() == selected.len() {
+                    self.act(Action::Open(files));
                 }
             }
             KeyAction::Rename => self.begin_rename(active),
@@ -909,7 +910,8 @@ impl Inner {
             | KeyAction::NextTab
             | KeyAction::PreviousTab
             | KeyAction::GoToTab(_)
-            | KeyAction::SwitchPane => {}
+            | KeyAction::SwitchPane
+            | KeyAction::EditLocation => {}
         }
     }
 

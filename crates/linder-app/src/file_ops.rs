@@ -109,7 +109,7 @@ impl FileOps {
 
     pub fn handle(&self, action: Action) {
         match action {
-            Action::Open(entry) => self.open(&entry, None),
+            Action::Open(entries) => self.open(&entries, None),
             Action::Rename { item, name } => self.run(Operation::Rename {
                 item,
                 name: name.into(),
@@ -496,13 +496,13 @@ impl FileOps {
             .show(self.0.window.upgrade().as_ref());
     }
 
-    fn open(&self, entry: &Entry, app: Option<String>) {
+    fn open(&self, entries: &[Entry], app: Option<String>) {
         let configured = self.0.prefs.get().terminal;
         let terminal = terminal::command(|name| std::env::var_os(name), configured.as_deref());
         let opening = self
             .0
             .backend
-            .open(&entry.location, app.as_deref(), terminal.as_deref());
+            .open(&locations(entries), app.as_deref(), terminal.as_deref());
         let ops = self.clone();
         glib::spawn_future_local(async move {
             if let Err(error) = opening.await {
@@ -517,21 +517,57 @@ impl FileOps {
         });
     }
 
-    fn choose_app(&self, entry: Entry) {
+    fn choose_app(&self, entries: Vec<Entry>) {
         let ops = self.clone();
+        let title = match entries.as_slice() {
+            [only] => only.display_name.clone(),
+            many => format!("{} {}", many.len(), tr("files")),
+        };
         app_chooser::show(
             self.0.window.upgrade().as_ref(),
-            &entry.display_name.clone(),
+            &title,
             self.0.backend.all_apps(),
-            move |id| ops.open(&entry, Some(id)),
+            move |id| ops.open(&entries, Some(id)),
         );
+    }
+
+    /// "Open With": the applications that can take every one of these files, and a chooser
+    /// for the rest.
+    fn open_with_menu(&self, entries: &[Entry]) -> Item {
+        let lists = entries
+            .iter()
+            .map(|entry| {
+                entry
+                    .content_type
+                    .as_deref()
+                    .map(|kind| self.0.backend.apps_for(kind))
+                    .unwrap_or_default()
+            })
+            .collect();
+        let mut apps: Vec<Item> = linder_core::open::common_apps(lists)
+            .into_iter()
+            .map(|app| {
+                let entries = entries.to_vec();
+                self.item(app.name, move |ops| {
+                    ops.open(&entries, Some(app.id.clone()));
+                })
+            })
+            .collect();
+        apps.push(self.item(tr("Other…"), {
+            let entries = entries.to_vec();
+            move |ops| ops.choose_app(entries.clone())
+        }));
+        Item::Submenu(tr("Open With"), apps)
     }
 
     /// Opens a file by its location, with the default application.
     pub fn open_location(&self, location: &Location) {
         let configured = self.0.prefs.get().terminal;
         let terminal = terminal::command(|name| std::env::var_os(name), configured.as_deref());
-        let opening = self.0.backend.open(location, None, terminal.as_deref());
+        let opening =
+            self.0
+                .backend
+                .open(std::slice::from_ref(location), None, terminal.as_deref());
         let ops = self.clone();
         glib::spawn_future_local(async move {
             if let Err(error) = opening.await {
@@ -584,6 +620,13 @@ impl FileOps {
             }
             return items;
         }
+        if many && !entries.iter().any(Entry::is_dir_like) {
+            items.push(self.item(tr("Open"), {
+                let entries = entries.clone();
+                move |ops| ops.open(&entries, None)
+            }));
+            items.push(self.open_with_menu(&entries));
+        }
         if !many {
             let entry = entries[0].clone();
             // Folders open by being selected.
@@ -591,7 +634,7 @@ impl FileOps {
                 let (entry, dir) = (entry.clone(), dir.clone());
                 move |ops| {
                     if !entry.is_dir_like() {
-                        ops.open(&entry, None);
+                        ops.open(std::slice::from_ref(&entry), None);
                     } else if let Some(view) = ops.view() {
                         view.reveal(dir.clone(), entry.location.clone(), false);
                     }
@@ -604,22 +647,7 @@ impl FileOps {
                 }));
             }
             if !entry.is_dir_like() {
-                let mut apps: Vec<Item> = entry
-                    .content_type
-                    .as_deref()
-                    .map(|kind| self.0.backend.apps_for(kind))
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|app| {
-                        let entry = entry.clone();
-                        self.item(app.name, move |ops| ops.open(&entry, Some(app.id.clone())))
-                    })
-                    .collect();
-                apps.push(self.item(tr("Other…"), {
-                    let entry = entry.clone();
-                    move |ops| ops.choose_app(entry.clone())
-                }));
-                items.push(Item::Submenu(tr("Open With"), apps));
+                items.push(self.open_with_menu(std::slice::from_ref(&entry)));
             }
             items.push(self.item(tr("Rename"), {
                 let location = entry.location.clone();
