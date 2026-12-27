@@ -272,8 +272,8 @@ pub fn open(
     view.connect_action({
         let (ops, confirm, name) = (ops.clone(), confirm.clone(), name.clone());
         move |action| match action {
-            Action::Open(entry) => {
-                if save {
+            Action::Open(entries) => {
+                if save && let Some(entry) = entries.first() {
                     name.set_text(&entry.display_name);
                 }
                 confirm();

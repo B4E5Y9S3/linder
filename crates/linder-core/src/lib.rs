@@ -17,6 +17,7 @@ pub mod listing;
 pub mod location;
 pub mod mime;
 pub mod navigation;
+pub mod open;
 pub mod ops;
 pub mod paths;
 pub mod picker;

@@ -621,6 +621,42 @@ async fn default_app_for(file: &File) -> Option<String> {
     app.id().map(|id| id.to_string())
 }
 
+/// Starts one application with its files. `picked` says the person named it, rather than it
+/// being the default.
+async fn launch(
+    id: Option<String>,
+    files: Vec<(File, Option<std::path::PathBuf>)>,
+    picked: bool,
+    terminal: Option<&[OsString]>,
+) -> Result<(), CoreError> {
+    // GIO only knows a fixed list of terminals, so terminal applications are started here, in
+    // the one the person uses.
+    let paths: Vec<&std::path::Path> = files.iter().filter_map(|f| f.1.as_deref()).collect();
+    if paths.len() == files.len()
+        && let Some(entry) = id.as_deref().and_then(terminal_entry)
+    {
+        return run_in_terminal(&entry, &paths, terminal);
+    }
+    let result = match id {
+        // One file with its default application, or none: GIO's own way, which also copes
+        // with applications that are started over D-Bus.
+        _ if !picked && files.len() == 1 => {
+            let uri = files[0].0.uri();
+            AppInfo::launch_default_for_uri_future(&uri, None::<&AppLaunchContext>).await
+        }
+        Some(id) => {
+            let app = AppInfo::all()
+                .into_iter()
+                .find(|a| a.id().is_some_and(|found| found == id.as_str()))
+                .ok_or(CoreError::NotFound)?;
+            let files: Vec<File> = files.into_iter().map(|f| f.0).collect();
+            app.launch(&files, None::<&AppLaunchContext>)
+        }
+        None => return Err(CoreError::Unsupported),
+    };
+    result.map_err(|e| change_failed("open", &e))
+}
+
 /// The desktop entry of an application, if it asks to run in a terminal.
 fn terminal_entry(id: &str) -> Option<glib::KeyFile> {
     let entry = glib::KeyFile::new();
@@ -636,32 +672,42 @@ fn terminal_entry(id: &str) -> Option<glib::KeyFile> {
         .then_some(entry)
 }
 
-/// The arguments of an `Exec` line for one file. Field codes for files become the path, the
-/// others are dropped; a line with no file code gets the path appended.
-fn exec_arguments(exec: &str, path: &std::path::Path) -> Option<Vec<OsString>> {
+/// The commands an `Exec` line gives for these files. `%F` and `%U` take them all in one;
+/// `%f`, `%u` or no file code mean one command for each. Other field codes are dropped.
+fn exec_commands(exec: &str, paths: &[&std::path::Path]) -> Option<Vec<Vec<OsString>>> {
     let words = glib::shell_parse_argv(exec).ok()?;
-    let mut arguments = Vec::new();
-    let mut has_file = false;
-    for word in words {
-        let text = word.to_string_lossy();
-        match &*text {
-            "%f" | "%F" | "%u" | "%U" => {
-                arguments.push(path.as_os_str().to_owned());
-                has_file = true;
+    let takes_all = words.iter().any(|w| w == "%F" || w == "%U");
+    let batches: Vec<&[&std::path::Path]> = if takes_all {
+        vec![paths]
+    } else {
+        paths.chunks(1).collect()
+    };
+    let commands = batches.into_iter().map(|batch| {
+        let files = batch.iter().map(|p| p.as_os_str().to_owned());
+        let mut arguments = Vec::new();
+        let mut has_file = false;
+        for word in &words {
+            let text = word.to_string_lossy();
+            match &*text {
+                "%f" | "%F" | "%u" | "%U" => {
+                    arguments.extend(files.clone());
+                    has_file = true;
+                }
+                "%i" | "%c" | "%k" => {}
+                _ => arguments.push(OsString::from(text.replace("%%", "%"))),
             }
-            "%i" | "%c" | "%k" => {}
-            _ => arguments.push(OsString::from(text.replace("%%", "%"))),
         }
-    }
-    if !has_file {
-        arguments.push(path.as_os_str().to_owned());
-    }
-    Some(arguments)
+        if !has_file {
+            arguments.extend(files);
+        }
+        arguments
+    });
+    Some(commands.collect())
 }
 
 fn run_in_terminal(
     entry: &glib::KeyFile,
-    path: &std::path::Path,
+    paths: &[&std::path::Path],
     terminal: Option<&[OsString]>,
 ) -> Result<(), CoreError> {
     let terminal = terminal.ok_or_else(|| {
@@ -670,17 +716,18 @@ fn run_in_terminal(
     let exec = entry
         .string("Desktop Entry", "Exec")
         .map_err(|e| change_failed("open", &e))?;
-    let program = exec_arguments(&exec, path).ok_or(CoreError::Unsupported)?;
-    let command = crate::terminal::run_in(terminal, program);
     let launcher = SubprocessLauncher::new(SubprocessFlags::NONE);
-    if let Some(folder) = path.parent() {
+    if let Some(folder) = paths.first().and_then(|p| p.parent()) {
         launcher.set_cwd(folder);
     }
-    let command: Vec<&OsStr> = command.iter().map(OsString::as_os_str).collect();
-    launcher
-        .spawn(&command)
-        .map(drop)
-        .map_err(|e| change_failed("open", &e))
+    for program in exec_commands(&exec, paths).ok_or(CoreError::Unsupported)? {
+        let command = crate::terminal::run_in(terminal, program);
+        let command: Vec<&OsStr> = command.iter().map(OsString::as_os_str).collect();
+        launcher
+            .spawn(&command)
+            .map_err(|e| change_failed("open", &e))?;
+    }
+    Ok(())
 }
 
 /// True for a folder itself, false for a link to one.
@@ -752,40 +799,35 @@ impl Apps for GioBackend {
 
     fn open(
         &self,
-        item: &Location,
+        items: &[Location],
         app: Option<&str>,
         terminal: Option<&[OsString]>,
     ) -> UnitFuture {
-        let file = gio_file(item);
-        let path = item.local_path().map(std::path::Path::to_path_buf);
+        let files: Vec<(File, Option<std::path::PathBuf>)> = items
+            .iter()
+            .map(|item| {
+                let path = item.local_path().map(std::path::Path::to_path_buf);
+                (gio_file(item), path)
+            })
+            .collect();
         let app = app.map(str::to_owned);
         let terminal = terminal.map(<[OsString]>::to_vec);
         async move {
-            let id = match app.clone() {
-                Some(id) => Some(id),
-                None => default_app_for(&file).await,
-            };
-            // GIO only knows a fixed list of terminals, so terminal applications are
-            // started here, in the one the person uses.
-            if let Some(path) = &path
-                && let Some(entry) = id.as_deref().and_then(terminal_entry)
-            {
-                return run_in_terminal(&entry, path, terminal.as_deref());
+            let mut chosen = Vec::new();
+            for (file, path) in files {
+                let id = match app.clone() {
+                    Some(id) => Some(id),
+                    None => default_app_for(&file).await,
+                };
+                chosen.push((id, (file, path)));
             }
-            let result = match app {
-                None => {
-                    let uri = file.uri();
-                    AppInfo::launch_default_for_uri_future(&uri, None::<&AppLaunchContext>).await
-                }
-                Some(id) => {
-                    let app = AppInfo::all()
-                        .into_iter()
-                        .find(|a| a.id().is_some_and(|found| found == id.as_str()))
-                        .ok_or(CoreError::NotFound)?;
-                    app.launch(std::slice::from_ref(&file), None::<&AppLaunchContext>)
-                }
-            };
-            result.map_err(|e| change_failed("open", &e))
+            // Everything is tried; the first failure is the one reported.
+            let mut result = Ok(());
+            for (id, group) in crate::open::by_app(chosen) {
+                let opened = launch(id, group, app.is_some(), terminal.as_deref()).await;
+                result = result.and(opened);
+            }
+            result
         }
         .boxed_local()
     }
@@ -882,13 +924,13 @@ mod tests {
     #[test]
     fn exec_lines_get_the_file_in_the_right_place() {
         let path = std::path::Path::new("/d/a b.txt");
+        let two = [path, std::path::Path::new("/d/c")];
+        let run = |exec: &str| exec_commands(exec, &two).unwrap();
+        assert_eq!(run("nvim %F"), [["nvim", "/d/a b.txt", "/d/c"]]);
+        assert_eq!(run("view %f"), [["view", "/d/a b.txt"], ["view", "/d/c"]]);
         assert_eq!(
-            exec_arguments("nvim %F", path).unwrap(),
-            ["nvim", "/d/a b.txt"]
-        );
-        assert_eq!(
-            exec_arguments("\"my editor\" --title %c -x", path).unwrap(),
-            ["my editor", "--title", "-x", "/d/a b.txt"]
+            exec_commands("\"my editor\" --title %c -x", &[path]).unwrap(),
+            [["my editor", "--title", "-x", "/d/a b.txt"]]
         );
     }
 
