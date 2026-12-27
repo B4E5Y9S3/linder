@@ -5,6 +5,13 @@ Versioning: Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-27
+
+### Features
+
+- **core:** List drives and phones that are not mounted, and mount them
+- **app:** Mount drives from the sidebar (with a passphrase prompt), and leave an ejected drive's folder
+
 ## [0.4.0] - 2026-12-27
 
 ### Features
