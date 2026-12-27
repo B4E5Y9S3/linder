@@ -19,7 +19,7 @@ reasoning can be read in [`steps/`](steps/). Nothing here loses or damages files
 | A crash loses the session (tabs are saved when a window closes). With several windows, the last one closed decides what comes back. | By design (D-046). | Close windows normally. | 0.0.9 |
 | English only. | No translations exist yet, though every string is marked for translation. | None. | 0.0.1 |
 | A second `linder` always opens a new window in the running one, never a tab. | Chosen for tiling window managers (D-047). | Use Open in New Tab or Ctrl+T. | 0.1.0 |
-| Only drives that are already mounted are listed: an unplugged-in-software drive or a phone cannot be mounted from Linder, and there is no way to connect to a server. | Not built yet; planned next. | Mount it with your desktop's tools. | 0.4.0 |
+| Network servers cannot be connected to from Linder. | Planned for 0.6.0. | Mount them with your desktop's tools. | 0.5.0 |
 | Quick Look does not draw SVG, TIFF or HEIC, shows only the first frame of a GIF, the first 20 pages of a PDF and the first 256 KB of a text. | Kept small. | Open the file. | 0.4.0 |
 | Several files asked for by "Show in folder" from one folder: only the first is selected. | One selection per tab. | None. | 0.1.4 |
 | The file picker does not show extra options a program adds, and a MIME type filter does not include subtypes. | Not built. | None. | 0.2.0 |
@@ -33,7 +33,7 @@ These were tested in a virtual display and with automated tests, then (where not
 | Drag and drop with other file managers | Not confirmed. |
 | Orca (screen reader) | Not run. Names and the keyboard walkthrough are done; the checks are in [accessibility-checklist.md](accessibility-checklist.md). |
 | High-DPI displays | Not tried. |
-| Ejecting a drive; network mounts | The drive list works on the author's system; the eject button and network mounts are untested. |
+| Mounting and ejecting real drives and phones; network mounts | Tried with a stand-in drive only. |
 | Pasting to and from other file managers | Linder's clipboard formats are those of Nautilus and Dolphin; round trips with them are untested. |
 | Very many tabs (dozens) | Not tried. |
 | A full disk during a copy | Covered by logic and tests, not run for real. |

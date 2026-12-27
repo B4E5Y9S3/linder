@@ -105,5 +105,5 @@ system icon theme (setting arrives in 0.0.7).
 
 ## Out of scope for 0.1.0
 
-(Drag-and-drop and Quick Look have since been built.) Spotlight-like search, tags, undo, network/MTP locations,
+(Drag-and-drop and Quick Look have since been built.) Spotlight-like search, tags, undo, network locations,
 Flatpak/AUR packaging.

@@ -300,3 +300,7 @@ it still makes a new window showing only what was named (D-047).
 ## D-061 · Quick Look · Accepted · 2026-12-27
 A modal window attached to the one it was opened from. `linder_core::quicklook` decides how a file is shown and never reads anything but
 regular files. Audio and video use `GtkVideo` (GStreamer) and PDF uses the `pdftoppm` program; both are optional at run time.
+
+## D-062 · Drives and phones · Accepted · 2026-12-27
+The sidebar lists what GIO's volume monitor can mount, as other file managers do, and nothing is mounted unasked. Mounted phones are used
+through the folder `gvfs` gives them, so every feature works on them unchanged; only automatic image decoding is turned off there.

@@ -24,7 +24,8 @@ mutation starts only after the read-only half is solid.
 | 0.3.0 | Type a path into the path bar; open several files together | done (verified by owner) | [steps/0.3.0-typed-path-and-open-several.md](steps/0.3.0-typed-path-and-open-several.md) |
 | 0.3.1 | Fix: `linder /folder` keeps the saved tabs (D-060) | built, awaiting owner verification | |
 | 0.4.0 | Quick Look | done (verified by owner) | [steps/0.4.0-quick-look.md](steps/0.4.0-quick-look.md) |
-| 0.5.0 | Drives, phones (MTP) and mounting | prioritised by the owner; questions open | |
+| 0.5.0 | Drives, phones (MTP) and mounting | built, awaiting owner verification | [steps/0.5.0-drives-and-devices.md](steps/0.5.0-drives-and-devices.md) |
+| 0.6.0 | Connect to network servers (SMB, SFTP) | agreed to follow 0.5.0, not started | |
 
 ## After 0.1.0 (not scheduled)
 Quick Look, more preview providers (text, PDF,

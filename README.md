@@ -19,6 +19,7 @@ Native GTK4 + Rust. Wayland-first. Finder for macOS, Linder for Linux.
 - **Drag and drop** to folders, columns, the sidebar, the path bar and tabs, and to and from other programs: moves on
   one drive, copies across (Ctrl copies, Shift moves).
 - **Keyboard first**: every feature has a key; the keys are configurable.
+- **Drives and phones**: click to mount (with a passphrase prompt for encrypted ones), eject from the sidebar.
 - Sidebar with pinned folders, places and drives, Trash with Put Back, Open With, Open in Terminal.
 - **Quick Look**: press Space to see images, text, PDF, audio and video without opening them.
 - **Type a path** (Ctrl+L, or click the empty part of the path bar), with Tab completion.
@@ -38,6 +39,14 @@ sudo pacman -S --needed base-devel git rust gtk4 gvfs
 ```
 
 GTK 4.14 and Rust 1.88, or newer, are needed. `gvfs` is needed for the Trash.
+
+Optional, for phones, cameras and iPhones (log in again after installing):
+
+```
+sudo pacman -S --needed --asdeps gvfs-mtp gvfs-gphoto2 gvfs-afc fuse3
+```
+
+Internal disks ask for your password through a polkit agent; on Hyprland, install and start one (for example `hyprpolkitagent`).
 
 Optional, for Quick Look:
 
@@ -103,6 +112,8 @@ If you made Linder the default for folders, point `xdg-mime default` at your oth
 ### If something does not work
 
 - **"Show in folder" or a file dialog opens nothing:** `systemctl --user show-environment | grep WAYLAND_DISPLAY` must print a line.
+- **A phone does not show up or does not open:** install the phone packages above, unlock the phone and choose "File transfer" in its USB
+  notification.
 - **Audio or video is not played, or PDF pages are missing:** install the optional packages above.
 
 ### Package files (.deb, .rpm, AppImage, Arch)
