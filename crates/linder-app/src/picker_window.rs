@@ -84,6 +84,15 @@ pub fn open(
     let sidebar = Sidebar::new();
     sidebar.hide_trash();
     crate::window::load_sidebar_contents(&backend, &sidebar, &settings);
+    crate::window::wire_drives(&backend, &sidebar, window.upcast_ref(), {
+        let view = view.downgrade();
+        move |location| {
+            if let Some(view) = view.upgrade() {
+                view.go_to(Place::new(location));
+                view.focus_first();
+            }
+        }
+    });
     let ops = FileOps::new(&backend, &window, &sidebar, &settings, &live);
     ops.set_view_source({
         let view = view.downgrade();

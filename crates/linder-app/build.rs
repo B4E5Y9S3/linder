@@ -124,7 +124,11 @@ arch=('x86_64' 'aarch64')
 url='https://github.com/B4E5Y9S3/linder'
 license=('GPL-3.0-or-later')
 depends=('gtk4' 'gvfs')
-optdepends=('poppler: PDF pages in Quick Look'
+optdepends=('gvfs-mtp: Android phones and other MTP devices'
+            'gvfs-gphoto2: cameras'
+            'gvfs-afc: iPhones and iPads'
+            'fuse3: opening phones and cameras'
+            'poppler: PDF pages in Quick Look'
             'gst-plugins-base: audio and video in Quick Look'
             'gst-plugins-good: audio and video in Quick Look'
             'gst-libav: more audio and video formats in Quick Look')

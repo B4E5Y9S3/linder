@@ -35,6 +35,23 @@ pub fn message_for_eject(error: &CoreError) -> String {
     }
 }
 
+/// Why a drive could not be mounted.
+pub fn message_for_mount(error: &CoreError) -> String {
+    match error {
+        CoreError::PermissionDenied => tr(
+            "You don't have permission to mount it. Internal drives need a polkit agent to ask for your password.",
+        ),
+        CoreError::NotFound => tr("It is no longer connected."),
+        CoreError::Busy => tr("It is in use by another program."),
+        CoreError::Unsupported => tr(
+            "It has no folder to show. Install fuse3 and log in again (phones also need gvfs-mtp).",
+        ),
+        // The system's own words say more than a generic sentence; shown, never logged here.
+        CoreError::Other(detail) => detail.clone(),
+        _ => tr("Something went wrong while mounting it."),
+    }
+}
+
 /// Why a file operation failed.
 pub fn message_for_operation(error: &CoreError) -> String {
     match error {

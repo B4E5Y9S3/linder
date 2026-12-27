@@ -37,7 +37,7 @@ Architecture: $arch
 Maintainer: Linder developers <noreply@github.com>
 Installed-Size: $(du -sk "$stage" | cut -f1)
 Depends: libgtk-4-1 (>= 4.14), gvfs
-Recommends: poppler-utils, libgtk-4-media-gstreamer
+Recommends: poppler-utils, libgtk-4-media-gstreamer, gvfs-backends, gvfs-fuse
 Section: utils
 Priority: optional
 Homepage: https://github.com/B4E5Y9S3/linder
