@@ -67,6 +67,15 @@ pub fn show(
     }
 }
 
+/// Goes to a folder typed into the path bar, selecting `file` in it.
+pub fn show_typed(view: &ColumnsView, dir: Location, file: Option<Location>) {
+    view.go_to(Place::new(dir.clone()));
+    match file {
+        Some(file) => view.reveal(dir, file, false),
+        None => view.focus_first(),
+    }
+}
+
 /// Adds a tab for each of `opening` and switches to the first of them.
 fn add_tabs(tabs: &Tabs, opening: Vec<LaunchTab>) {
     let mut first = None;
@@ -214,6 +223,25 @@ pub fn present(
     });
     sidebar.connect_drop(dropper.clone());
     pathbar.connect_drop(dropper.clone());
+    pathbar.enable_typing(
+        backend.clone(),
+        {
+            let tabs = tabs.downgrade();
+            move |dir, file| {
+                if let Some(view) = tabs.upgrade().and_then(|t| t.active_view()) {
+                    show_typed(&view, dir, file);
+                }
+            }
+        },
+        {
+            let tabs = tabs.downgrade();
+            move || {
+                if let Some(view) = tabs.upgrade().and_then(|t| t.active_view()) {
+                    view.focus_active();
+                }
+            }
+        },
+    );
     tabs.connect_drop(dropper);
 
     // Everything that mirrors where the user is in the active tab.
@@ -352,6 +380,7 @@ pub fn present(
     keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
     keys.connect_key_pressed({
         let (tabs, bindings, sidebar) = (tabs.downgrade(), bindings.clone(), sidebar.clone());
+        let pathbar = pathbar.clone();
         move |controller, key, _, state| {
             // A text field being edited gets every key.
             let typing = controller
@@ -380,6 +409,7 @@ pub fn present(
                         sidebar.focus();
                     }
                 }
+                Some(Action::EditLocation) => pathbar.edit(),
                 _ => return glib::Propagation::Proceed,
             }
             glib::Propagation::Stop

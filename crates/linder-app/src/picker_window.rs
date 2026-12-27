@@ -8,6 +8,7 @@ use std::rc::Rc;
 use gtk4::prelude::*;
 use gtk4::{gdk, glib};
 use linder_core::backend::Backend;
+use linder_core::keys::Action as KeyAction;
 use linder_core::listing::EntryFilter;
 use linder_core::picker::{self, Kind, Refusal, Rule};
 use linder_core::{Entry, Location, Place, State, paths, prefs};
@@ -243,8 +244,13 @@ pub fn open(
     });
     let keys = gtk4::EventControllerKey::new();
     keys.connect_key_pressed({
-        let finish = finish.clone();
-        move |_, key, _, _| {
+        let (finish, pathbar, live) = (finish.clone(), pathbar.clone(), live.clone());
+        move |_, key, _, state| {
+            let accel = crate::keymap::accel_of(key, state);
+            if live.get().keys.action_for(&accel) == Some(KeyAction::EditLocation) {
+                pathbar.edit();
+                return glib::Propagation::Stop;
+            }
             if key == gdk::Key::Escape {
                 finish(None);
                 return glib::Propagation::Stop;
@@ -320,6 +326,25 @@ pub fn open(
             }
         }
     });
+    pathbar.enable_typing(
+        backend.clone(),
+        {
+            let view = view.downgrade();
+            move |dir, file| {
+                if let Some(view) = view.upgrade() {
+                    crate::window::show_typed(&view, dir, file);
+                }
+            }
+        },
+        {
+            let view = view.downgrade();
+            move || {
+                if let Some(view) = view.upgrade() {
+                    view.focus_active();
+                }
+            }
+        },
+    );
     pathbar.connect_navigate({
         let view = view.downgrade();
         move |location| {

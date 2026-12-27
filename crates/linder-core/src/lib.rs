@@ -31,6 +31,7 @@ pub mod terminal;
 pub mod thumbs;
 pub mod transfer;
 pub mod typeahead;
+pub mod typed_path;
 
 #[cfg(test)]
 mod testutil;

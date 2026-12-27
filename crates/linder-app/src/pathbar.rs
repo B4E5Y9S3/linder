@@ -1,20 +1,30 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The path bar: every folder from the top down to the current one, each clickable.
+//! The path bar: every folder from the top down to the current one, each clickable. It turns
+//! into a text field to type a path instead (D-058).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use gtk4::prelude::*;
-use linder_core::{Location, Scheme, paths};
+use gtk4::{gdk, gio, glib};
+use linder_core::backend::Backend;
+use linder_core::{Location, Scheme, paths, typed_path};
 
 use crate::dnd;
 use crate::i18n::tr;
 
 type NavigateHandler = Rc<dyn Fn(Location)>;
+type Go = Rc<dyn Fn(Location, Option<Location>)>;
 
 /// The path bar widget. Cloning gives another handle to the same bar.
 #[derive(Clone)]
 pub struct PathBar {
+    /// Holds the breadcrumbs (`root`) and the text field.
+    stack: gtk4::Stack,
+    field: gtk4::Entry,
+    current: Rc<RefCell<Option<Location>>>,
+    editing: Rc<Cell<bool>>,
     root: gtk4::ScrolledWindow,
     row: gtk4::Box,
     on_navigate: Rc<RefCell<Option<NavigateHandler>>>,
@@ -35,7 +45,18 @@ impl PathBar {
         // Long paths scroll so the current folder (the last segment) stays visible.
         let adjustment = root.hadjustment();
         adjustment.connect_upper_notify(|a| a.set_value(a.upper() - a.page_size()));
+        let field = gtk4::Entry::builder()
+            .css_classes(["linder-path-field"])
+            .build();
+        crate::a11y::label(&field, &tr("Location"));
+        let stack = gtk4::Stack::new();
+        stack.add_child(&root);
+        stack.add_child(&field);
         Self {
+            stack,
+            field,
+            current: Rc::default(),
+            editing: Rc::default(),
             root,
             row,
             on_navigate: Rc::new(RefCell::new(None)),
@@ -44,8 +65,166 @@ impl PathBar {
     }
 
     /// The widget to put into a window.
-    pub fn widget(&self) -> &gtk4::ScrolledWindow {
-        &self.root
+    pub fn widget(&self) -> &gtk4::Stack {
+        &self.stack
+    }
+
+    /// Lets a path be typed. `go` gets the folder to show and, if a file was named, the file;
+    /// `done` puts the focus back where it belongs after Enter or Escape.
+    pub fn enable_typing(
+        &self,
+        backend: Rc<dyn Backend>,
+        go: impl Fn(Location, Option<Location>) + 'static,
+        done: impl Fn() + 'static,
+    ) {
+        let go: Go = Rc::new(go);
+        let done: Rc<dyn Fn()> = Rc::new(done);
+
+        // A click on the bar, but not on one of its folders.
+        let click = gtk4::GestureClick::new();
+        click.connect_released({
+            let bar = self.clone();
+            move |gesture, _, x, y| {
+                let mut widget = gesture
+                    .widget()
+                    .and_then(|w| w.pick(x, y, gtk4::PickFlags::DEFAULT));
+                while let Some(found) = widget {
+                    if found.is::<gtk4::Button>() || found.is::<gtk4::Scrollbar>() {
+                        return;
+                    }
+                    widget = found.parent();
+                }
+                bar.edit();
+            }
+        });
+        self.root.add_controller(click);
+
+        self.field.connect_activate({
+            let (bar, done) = (self.clone(), done.clone());
+            move |field| {
+                let Some(path) = bar.resolve(&field.text()) else {
+                    field.add_css_class("error");
+                    return;
+                };
+                let typed = field.text();
+                let location = Location::local(path);
+                let looking = backend.stat(&location);
+                let (bar, field, go, done) = (bar.clone(), field.clone(), go.clone(), done.clone());
+                glib::spawn_future_local(async move {
+                    let found = looking.await;
+                    // The person may have typed on or left while we looked.
+                    if !bar.editing.get() || field.text() != typed {
+                        return;
+                    }
+                    let Ok(entry) = found else {
+                        field.add_css_class("error");
+                        return;
+                    };
+                    bar.stop();
+                    match location.parent() {
+                        Some(parent) if !entry.is_dir_like() => go(parent, Some(location)),
+                        _ => go(location, None),
+                    }
+                    done();
+                });
+            }
+        });
+        self.field
+            .connect_changed(|field| field.remove_css_class("error"));
+
+        let keys = gtk4::EventControllerKey::new();
+        keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        keys.connect_key_pressed({
+            let (bar, done) = (self.clone(), done.clone());
+            move |_, key, _, state| match key {
+                gdk::Key::Escape => {
+                    bar.stop();
+                    done();
+                    glib::Propagation::Stop
+                }
+                gdk::Key::Tab if !state.contains(gdk::ModifierType::CONTROL_MASK) => {
+                    bar.complete();
+                    glib::Propagation::Stop
+                }
+                _ => glib::Propagation::Proceed,
+            }
+        });
+        self.field.add_controller(keys);
+
+        let focus = gtk4::EventControllerFocus::new();
+        focus.connect_leave({
+            let bar = self.clone();
+            move |_| bar.stop()
+        });
+        self.field.add_controller(focus);
+    }
+
+    /// Turns the bar into a text field holding the current path, selected.
+    pub fn edit(&self) {
+        let path = self.current.borrow().as_ref().and_then(|current| {
+            current
+                .local_path()
+                .filter(|_| current.scheme() == Scheme::Local)
+                .map(|p| p.to_string_lossy().into_owned())
+        });
+        self.field.set_text(path.as_deref().unwrap_or_default());
+        self.editing.set(true);
+        self.stack.set_visible_child(&self.field);
+        self.field.grab_focus();
+    }
+
+    fn stop(&self) {
+        if self.editing.replace(false) {
+            self.stack.set_visible_child(&self.root);
+        }
+    }
+
+    fn resolve(&self, text: &str) -> Option<PathBuf> {
+        let current = self.current.borrow();
+        let base = current
+            .as_ref()
+            .filter(|c| c.scheme() == Scheme::Local)
+            .and_then(Location::local_path)
+            .map_or_else(paths::home_dir, PathBuf::from);
+        typed_path::resolve(text, &base, |name| std::env::var_os(name))
+    }
+
+    /// Tab: completes the last name in the field.
+    fn complete(&self) {
+        let text = self.field.text().to_string();
+        if text == "~" {
+            self.field.set_text("~/");
+            self.field.set_position(-1);
+            return;
+        }
+        let (folder, name) = typed_path::split_name(&text);
+        let Some(dir) = self.resolve(if folder.is_empty() { "." } else { folder }) else {
+            return;
+        };
+        let (folder, name) = (folder.to_owned(), name.to_owned());
+        let field = self.field.clone();
+        glib::spawn_future_local(async move {
+            // Off the main loop: the folder may be on a slow drive.
+            let names = gio::spawn_blocking(move || {
+                std::fs::read_dir(dir)
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .filter_map(|entry| {
+                        let is_dir = entry.path().is_dir();
+                        Some((entry.file_name().into_string().ok()?, is_dir))
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .await
+            .unwrap_or_default();
+            if field.text() == text
+                && let Some(completed) = typed_path::complete(&name, &names)
+            {
+                field.set_text(&format!("{folder}{completed}"));
+                field.set_position(-1);
+            }
+        });
     }
 
     /// Calls `f` with the folder of the segment the user clicked.
@@ -60,6 +239,7 @@ impl PathBar {
 
     /// Shows the path of `current`.
     pub fn set_location(&self, current: &Location) {
+        *self.current.borrow_mut() = Some(current.clone());
         while let Some(child) = self.row.first_child() {
             self.row.remove(&child);
         }
