@@ -25,6 +25,7 @@ mod pathbar;
 mod picker_window;
 mod pool;
 mod preview_pane;
+mod quick_look;
 mod sidebar;
 mod style;
 mod tabs;

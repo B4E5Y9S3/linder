@@ -271,7 +271,14 @@ pub fn open(
     // Of everything the columns can ask for, a dialog only does these.
     view.connect_action({
         let (ops, confirm, name) = (ops.clone(), confirm.clone(), name.clone());
+        let (view, window) = (view.downgrade(), window.downgrade());
         move |action| match action {
+            // No "Open" button: in a dialog that would read as choosing the file.
+            Action::QuickLook => {
+                if let (Some(window), Some(view)) = (window.upgrade(), view.upgrade()) {
+                    crate::quick_look::show(&window, &view, None);
+                }
+            }
             Action::Open(entries) => {
                 if save && let Some(entry) = entries.first() {
                     name.set_text(&entry.display_name);

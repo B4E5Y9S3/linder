@@ -484,8 +484,7 @@ pub fn present(
         }
     });
 
-    // Folders named on the command line replace the saved session; ones another program asks
-    // for join it.
+    // What was asked for joins the saved session in the first window, and stands alone in others.
     let restored = if live.get().restore_session && (keep_session || opening.is_empty()) {
         settings.borrow().session.clone()
     } else {

@@ -292,3 +292,11 @@ decided in `linder_core::typed_path`. The key is bindable (`edit_location`).
 ## D-059 · Opening several files · Accepted · 2026-12-27
 Files are grouped by their default application and each application is started once with its group (`linder_core::open`). Enter and the
 context menu do this; a selection that mixes files and folders opens nothing.
+
+## D-060 · Command-line folders join the saved tabs · Accepted · 2026-12-27
+`linder /folder` with no window open restores the session and adds the folder as a tab, as D-056 does for other programs. With a window open
+it still makes a new window showing only what was named (D-047).
+
+## D-061 · Quick Look · Accepted · 2026-12-27
+A modal window attached to the one it was opened from. `linder_core::quicklook` decides how a file is shown and never reads anything but
+regular files. Audio and video use `GtkVideo` (GStreamer) and PDF uses the `pdftoppm` program; both are optional at run time.

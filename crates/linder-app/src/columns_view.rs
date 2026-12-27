@@ -37,6 +37,7 @@ const HISTORY_SETTLE: Duration = Duration::from_millis(500);
 /// Something the user asked for that the view itself does not carry out.
 pub enum Action {
     Open(Vec<Entry>),
+    QuickLook,
     Rename {
         item: Location,
         name: String,
@@ -217,6 +218,24 @@ impl ColumnsView {
     /// The selected entries of the column that has, or last had, the focus.
     pub fn selection(&self) -> Vec<Entry> {
         self.inner.selected_all(self.inner.active.get())
+    }
+
+    /// Selects the entry `delta` rows from the selected one in the active column.
+    pub fn step(&self, delta: i32) {
+        let active = self.inner.active.get();
+        let Some((column, len)) = self
+            .inner
+            .slots
+            .borrow()
+            .get(active)
+            .map(|s| (s.column.clone(), s.listing.len()))
+        else {
+            return;
+        };
+        if let Some(at) = column.selected_position() {
+            let last = u32::try_from(len).unwrap_or(u32::MAX).saturating_sub(1);
+            column.select_position(at.saturating_add_signed(delta).min(last));
+        }
     }
 
     /// Calls `f` whenever the selection changes.
@@ -875,6 +894,11 @@ impl Inner {
                     self.enter_selected();
                 } else if files.len() == selected.len() {
                     self.act(Action::Open(files));
+                }
+            }
+            KeyAction::QuickLook => {
+                if !self.selected_all(active).is_empty() {
+                    self.act(Action::QuickLook);
                 }
             }
             KeyAction::Rename => self.begin_rename(active),

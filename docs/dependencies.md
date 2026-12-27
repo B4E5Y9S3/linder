@@ -25,3 +25,7 @@ Rules: prefer fewer dependencies; no tokio in core; no web tech; check licenses 
 compatible before adding.
 Note: in the app, `gio`/`glib` are limited to list models (`gio::ListStore`), `gio::Application`,
 the main loop and the executor. File, volume and app handling all goes through core.
+
+## Optional at run time
+
+`poppler` (`pdftoppm`) for PDF pages in Quick Look; `gst-plugins-base`, `gst-plugins-good` and `gst-libav` for audio and video.

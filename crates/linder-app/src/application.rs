@@ -52,7 +52,9 @@ pub fn run(backend: Rc<dyn Backend>, arguments: &[String]) -> ExitCode {
                 live.clone(),
                 opening,
                 "",
-                false,
+                // With no window yet, folders named on the command line join the saved tabs
+                // (D-060); replacing them would lose them when this window closes.
+                app.active_window().is_none(),
             );
         })
     };

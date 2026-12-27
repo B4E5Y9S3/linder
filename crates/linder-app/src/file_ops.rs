@@ -110,6 +110,13 @@ impl FileOps {
     pub fn handle(&self, action: Action) {
         match action {
             Action::Open(entries) => self.open(&entries, None),
+            Action::QuickLook => {
+                if let (Some(window), Some(view)) = (self.0.window.upgrade(), self.view()) {
+                    let ops = self.clone();
+                    let open = Rc::new(move |entries: Vec<Entry>| ops.open(&entries, None));
+                    crate::quick_look::show(&window, &view, Some(open));
+                }
+            }
             Action::Rename { item, name } => self.run(Operation::Rename {
                 item,
                 name: name.into(),

@@ -43,6 +43,7 @@ knows nothing about GIO's file/I-O side (it only uses GTK's own list-model types
 | `picker` | What a file dialog request accepts, its type filters, and the line in the portal configuration (D-057). The app has the D-Bus service and the window. |
 | `typed_path` | What a path typed into the path bar means, and Tab completion (D-058). |
 | `open` | Which application gets which of several files (D-059). |
+| `quicklook` | How Quick Look shows a file, and reading the start of a text file (D-061). |
 | `tabs` | Which tab goes where: the index rules behind opening, closing and switching tabs. |
 | `keys` | Actions, accelerators and the checking of `[keys]`. |
 | `state` | What Linder remembers for itself: pins, window size. |

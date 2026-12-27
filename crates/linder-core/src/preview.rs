@@ -247,6 +247,29 @@ fn decode_job(
         return Err(PreviewSkip::Failed);
     }
 
+    let mut picture = decode(path, token)?;
+
+    let source_size = (picture.width(), picture.height());
+    let needs_thumbnail = picture.width().max(picture.height()) > LARGE_EDGE;
+    if needs_thumbnail {
+        picture = picture.thumbnail(LARGE_EDGE, LARGE_EDGE);
+    }
+    let rgba = picture.into_rgba8();
+    let result = PreviewImage {
+        width: rgba.width(),
+        height: rgba.height(),
+        rgba: rgba.into_raw(),
+        source_size: Some(source_size),
+    };
+    // Small images are cheap to decode again, so only real thumbnails are written to the cache.
+    if needs_thumbnail && let Err(error) = cache.store(path, mtime, size, &result) {
+        tracing::debug!(%error, "could not write a thumbnail to the cache");
+    }
+    Ok(result)
+}
+
+/// Reads a whole picture within the limits, turned the way it was taken.
+fn decode(path: &Path, token: &CancelToken) -> Result<DynamicImage, PreviewSkip> {
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_SIDE);
     limits.max_image_height = Some(MAX_SIDE);
@@ -268,24 +291,28 @@ fn decode_job(
     if token.is_cancelled() {
         return Err(PreviewSkip::Failed);
     }
+    Ok(picture)
+}
 
+/// The picture in a regular file at up to `edge` pixels on its longer side, for Quick Look.
+/// Blocks; call it off the main loop.
+pub fn full_image(path: &Path, edge: u32) -> Option<PreviewImage> {
+    let metadata = std::fs::metadata(path).ok()?;
+    if !metadata.is_file() || metadata.len() > MAX_FILE_BYTES {
+        return None;
+    }
+    let mut picture = decode(path, &CancelToken::default()).ok()?;
     let source_size = (picture.width(), picture.height());
-    let needs_thumbnail = picture.width().max(picture.height()) > LARGE_EDGE;
-    if needs_thumbnail {
-        picture = picture.thumbnail(LARGE_EDGE, LARGE_EDGE);
+    if picture.width().max(picture.height()) > edge {
+        picture = picture.thumbnail(edge, edge);
     }
     let rgba = picture.into_rgba8();
-    let result = PreviewImage {
+    Some(PreviewImage {
         width: rgba.width(),
         height: rgba.height(),
         rgba: rgba.into_raw(),
         source_size: Some(source_size),
-    };
-    // Small images are cheap to decode again, so only real thumbnails are written to the cache.
-    if needs_thumbnail && let Err(error) = cache.store(path, mtime, size, &result) {
-        tracing::debug!(%error, "could not write a thumbnail to the cache");
-    }
-    Ok(result)
+    })
 }
 
 /// Decoder errors that mean "too big" versus everything else.

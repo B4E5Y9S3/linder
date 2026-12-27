@@ -51,6 +51,7 @@ applied: the bindings in use stay, and the banner says why.
 | `tab_1` to `tab_9` | `<Alt>1` to `<Alt>9` |
 | `switch_pane` | `F6` |
 | `edit_location` | `<Ctrl>l` |
+| `quick_look` | `space` |
 
 Up, Down, type-ahead and the keys of the selection (Shift+arrows, Ctrl+A) belong to the list and are not configurable.
 
