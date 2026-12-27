@@ -20,7 +20,7 @@ mutation starts only after the read-only half is solid.
 | 0.1.3 | Fix: picking items in an earlier column keeps the deeper columns (D-054) | done (verified by owner) | [steps/0.1.2-drag-and-drop.md](steps/0.1.2-drag-and-drop.md) |
 | 0.1.4 | "Show in folder" for other apps (`org.freedesktop.FileManager1`) | done (verified by owner) | [steps/0.1.4-show-in-folder.md](steps/0.1.4-show-in-folder.md) |
 | 0.1.5 | Fix: "Show in folder" keeps saved tabs and uses the open window (D-056) | done (verified by owner) | [steps/0.1.4-show-in-folder.md](steps/0.1.4-show-in-folder.md) |
-| 0.2.0 | File picker for other apps (XDG desktop portal) | built, awaiting owner verification | [steps/0.2.0-file-picker.md](steps/0.2.0-file-picker.md) |
+| 0.2.0 | File picker for other apps (XDG desktop portal) | works (verified by owner); theme fixed in 0.2.1 | [steps/0.2.0-file-picker.md](steps/0.2.0-file-picker.md) |
 
 ## After 0.1.0 (not scheduled)
 Quick Look, more preview providers (text, PDF,
