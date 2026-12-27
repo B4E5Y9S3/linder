@@ -5,6 +5,13 @@ Versioning: Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-27
+
+### Features
+
+- **app:** Type a path into the path bar (Ctrl+L or a click on its empty part), with Tab completion
+- **app:** Open several selected files together, each application once; "Open With" for a whole selection
+
 ## [0.2.1] - 2026-12-27
 
 ### Bug Fixes
