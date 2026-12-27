@@ -5,6 +5,12 @@ Versioning: Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-27
+
+### Bug Fixes
+
+- **app:** The file picker follows the desktop's light or dark preference and GTK theme
+
 ## [0.2.0] - 2026-12-26
 
 ### Features
