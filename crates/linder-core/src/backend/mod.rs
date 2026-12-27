@@ -69,12 +69,13 @@ pub trait Watcher {
 /// A mounted drive or similar, as the sidebar shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Volume {
-    /// Opaque identifier, stable while the volume stays mounted. Pass it to [`Volumes::eject`].
+    /// Opaque identifier, stable while the volume stays as it is. Pass it to [`Volumes::mount`]
+    /// or [`Volumes::eject`].
     pub id: String,
     /// Name to show to people.
     pub name: String,
-    /// The folder the volume is mounted at.
-    pub location: Location,
+    /// The folder the volume is mounted at; `None` while it is not mounted.
+    pub location: Option<Location>,
     /// A themed icon name for the kind of drive (for example `drive-removable-media-usb`).
     pub icon_name: String,
     /// Whether the volume can be unmounted or ejected.
@@ -92,6 +93,10 @@ pub type EjectFuture = LocalBoxFuture<'static, Result<(), CoreError>>;
 pub trait Volumes {
     /// Watches the list of mounted volumes. Watching begins when this is called.
     fn watch_volumes(&self) -> VolumeStream;
+
+    /// Mounts a volume that is not mounted and gives its folder. `ask` is how a passphrase or
+    /// password is asked for; with `None`, a volume that needs one fails.
+    fn mount(&self, id: &str, ask: Option<::gio::MountOperation>) -> LocationFuture;
 
     /// Unmounts a volume, and ejects the device if it can be ejected.
     fn eject(&self, id: &str) -> EjectFuture;

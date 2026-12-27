@@ -329,6 +329,7 @@ impl Volumes for GioBackend {
         let (sender, receiver) = unbounded();
         let _ = sender.unbounded_send(volume_snapshot(&monitor, None));
 
+        let sender_for_volumes = sender.clone();
         let mut handlers = Vec::new();
         {
             let sender = sender.clone();
@@ -347,11 +348,59 @@ impl Volumes for GioBackend {
             let gone = mount_id(mount);
             let _ = sender.unbounded_send(volume_snapshot(monitor, Some(&gone)));
         }));
+        // Drives and phones that are there but not mounted.
+        {
+            let sender = sender_for_volumes.clone();
+            handlers.push(monitor.connect_volume_added(move |monitor, _| {
+                let _ = sender.unbounded_send(volume_snapshot(monitor, None));
+            }));
+        }
+        {
+            let sender = sender_for_volumes.clone();
+            handlers.push(monitor.connect_volume_changed(move |monitor, _| {
+                let _ = sender.unbounded_send(volume_snapshot(monitor, None));
+            }));
+        }
+        handlers.push(monitor.connect_volume_removed(move |monitor, volume| {
+            let gone = volume_id(volume);
+            let _ = sender_for_volumes.unbounded_send(volume_snapshot(monitor, Some(&gone)));
+        }));
         Box::pin(VolumeWatch {
             monitor,
             handlers,
             receiver,
         })
+    }
+
+    fn mount(&self, id: &str, ask: Option<::gio::MountOperation>) -> LocationFuture {
+        let id = id.to_owned();
+        async move {
+            let volume = ::gio::VolumeMonitor::get()
+                .volumes()
+                .into_iter()
+                .find(|v| volume_id(v) == id)
+                .ok_or(CoreError::NotFound)?;
+            let mounted = volume
+                .mount_future(::gio::MountMountFlags::NONE, ask.as_ref())
+                .await;
+            if let Err(error) = mounted {
+                match error.kind::<IOErrorEnum>() {
+                    Some(IOErrorEnum::AlreadyMounted) => {}
+                    // The person closed the password dialog, which has said all there is.
+                    Some(IOErrorEnum::FailedHandled) => return Err(CoreError::Cancelled),
+                    _ => return Err(change_failed("mount", &error)),
+                }
+            }
+            // A phone has a folder only through the gvfs FUSE bridge.
+            volume
+                .get_mount()
+                .map(|mount| mount.root())
+                .or_else(|| volume.activation_root())
+                .and_then(|root| root.path())
+                .map(Location::local)
+                .ok_or(CoreError::Unsupported)
+        }
+        .boxed_local()
     }
 
     fn eject(&self, id: &str) -> EjectFuture {
@@ -414,33 +463,60 @@ fn mount_id(mount: &::gio::Mount) -> String {
     mount.root().uri().to_string()
 }
 
-/// The user-visible mounts that have a local folder, skipping `except`.
+fn volume_id(volume: &::gio::Volume) -> String {
+    let own = ["unix-device", "uuid"]
+        .into_iter()
+        .find_map(|kind| volume.identifier(kind))
+        .map(|id| id.to_string())
+        .or_else(|| volume.activation_root().map(|root| root.uri().to_string()))
+        .unwrap_or_else(|| volume.name().to_string());
+    format!("volume:{own}")
+}
+
+fn icon_name_of(icon: ::gio::Icon) -> String {
+    icon.downcast::<::gio::ThemedIcon>()
+        .ok()
+        .and_then(|icon| icon.names().first().map(|n| n.to_string()))
+        .unwrap_or_else(|| "drive-harddisk".to_owned())
+}
+
+fn mounted_volume(mount: &::gio::Mount) -> Option<Volume> {
+    let path = mount.root().path()?;
+    Some(Volume {
+        id: mount_id(mount),
+        name: mount.name().to_string(),
+        location: Some(Location::local(path)),
+        icon_name: icon_name_of(mount.icon()),
+        can_eject: mount.can_eject() || mount.can_unmount(),
+    })
+}
+
+/// Drives and devices, mounted or ready to be, then the other mounts; skipping `except`. A
+/// drive keeps its place in the list when it is mounted.
 fn volume_snapshot(monitor: &::gio::VolumeMonitor, except: Option<&str>) -> Vec<Volume> {
-    monitor
+    let volumes = monitor.volumes().into_iter().filter_map(|volume| {
+        let id = volume_id(&volume);
+        if except == Some(id.as_str()) {
+            return None;
+        }
+        match volume.get_mount() {
+            Some(mount) if except != Some(mount_id(&mount).as_str()) => mounted_volume(&mount),
+            _ => volume.can_mount().then(|| Volume {
+                id,
+                name: volume.name().to_string(),
+                location: None,
+                icon_name: icon_name_of(volume.icon()),
+                can_eject: false,
+            }),
+        }
+    });
+    let others = monitor
         .mounts()
         .into_iter()
-        .filter(|mount| !mount.is_shadowed())
-        .filter_map(|mount| {
-            let id = mount_id(&mount);
-            if except == Some(id.as_str()) {
-                return None;
-            }
-            let path = mount.root().path()?;
-            let icon_name = mount
-                .icon()
-                .downcast::<::gio::ThemedIcon>()
-                .ok()
-                .and_then(|icon| icon.names().first().map(|n| n.to_string()))
-                .unwrap_or_else(|| "drive-harddisk".to_owned());
-            Some(Volume {
-                id,
-                name: mount.name().to_string(),
-                location: Location::local(path),
-                icon_name,
-                can_eject: mount.can_eject() || mount.can_unmount(),
-            })
-        })
-        .collect()
+        .filter(|mount| !mount.is_shadowed() && mount.volume().is_none())
+        .filter(|mount| except != Some(mount_id(mount).as_str()))
+        .filter_map(|mount| mounted_volume(&mount));
+    volumes.chain(others).collect()
 }
 
 /// Logs a failed change (kind only above `debug`) and maps the error.
