@@ -5,6 +5,12 @@ Versioning: Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-27
+
+### Bug Fixes
+
+- **app:** `linder /folder` adds a tab to the saved ones instead of replacing them
+
 ## [0.3.0] - 2026-12-27
 
 ### Features
