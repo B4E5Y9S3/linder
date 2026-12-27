@@ -284,3 +284,11 @@ An XDG desktop portal backend for `org.freedesktop.impl.portal.FileChooser`, in 
 own application ID, `io.github.B4E5Y9S3.Linder.FilePicker`, so window rules can single it out. It reuses the columns view and only acts on
 opening, New Folder and renaming; trashing, pasting and drops do nothing there. It does not touch the session. Choosing it is the user's
 decision: `--use-as-file-picker` edits the user's `hyprland-portals.conf`.
+
+## D-058 · Typing a path · Accepted · 2026-12-27
+The path bar turns into a text field on request and back into breadcrumbs afterwards, so its normal look is unchanged. What the text means is
+decided in `linder_core::typed_path`. The key is bindable (`edit_location`).
+
+## D-059 · Opening several files · Accepted · 2026-12-27
+Files are grouped by their default application and each application is started once with its group (`linder_core::open`). Enter and the
+context menu do this; a selection that mixes files and folders opens nothing.
