@@ -5,6 +5,12 @@ Versioning: Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-27
+
+### Features
+
+- **app:** Quick Look: press Space to see images, text, PDF, audio and video without opening them
+
 ## [0.3.1] - 2026-12-27
 
 ### Bug Fixes
