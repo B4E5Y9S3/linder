@@ -37,6 +37,9 @@ struct Inner {
     targets: RefCell<Vec<Option<Location>>>,
     on_open: RefCell<Option<OpenHandler>>,
     on_eject: RefCell<Option<EjectHandler>>,
+    on_mount: RefCell<Option<EjectHandler>>,
+    /// The rows of drives that are not mounted, with their ids.
+    unmounted: RefCell<Vec<(i32, String)>>,
     on_unpin: RefCell<Option<OpenHandler>>,
     on_drop: RefCell<Option<dnd::Dropper>>,
 }
@@ -68,6 +71,8 @@ impl Sidebar {
             targets: RefCell::new(Vec::new()),
             on_open: RefCell::new(None),
             on_eject: RefCell::new(None),
+            on_mount: RefCell::new(None),
+            unmounted: RefCell::default(),
             on_unpin: RefCell::new(None),
             on_drop: RefCell::new(None),
         });
@@ -86,6 +91,16 @@ impl Sidebar {
             let handler = inner.on_open.borrow().clone();
             if let (Some(target), Some(handler)) = (target, handler) {
                 handler(target);
+            }
+            let id = inner
+                .unmounted
+                .borrow()
+                .iter()
+                .find(|(at, _)| *at == row.index())
+                .map(|(_, id)| id.clone());
+            let mount = inner.on_mount.borrow().clone();
+            if let (Some(id), Some(mount)) = (id, mount) {
+                mount(id);
             }
         });
 
@@ -116,10 +131,27 @@ impl Sidebar {
         self.rebuild();
     }
 
-    /// Sets the mounted drives.
+    /// Calls `f` with a volume's id when the user opens a drive that is not mounted.
+    pub fn connect_mount(&self, f: impl Fn(String) + 'static) {
+        *self.inner.on_mount.borrow_mut() = Some(Rc::new(f));
+    }
+
+    /// Sets the drives and devices.
     pub fn set_volumes(&self, volumes: Vec<Volume>) {
         self.inner.state.borrow_mut().volumes = volumes;
         self.rebuild();
+    }
+
+    /// Whether the current place is on the drive with this id.
+    pub fn is_on(&self, id: &str) -> bool {
+        let state = self.inner.state.borrow();
+        let here = state.current.as_ref().and_then(Location::local_path);
+        state
+            .volumes
+            .iter()
+            .filter(|v| v.id == id)
+            .filter_map(|v| v.location.as_ref()?.local_path())
+            .any(|root| here.is_some_and(|here| here.starts_with(root)))
     }
 
     /// Highlights the row that opens `location`, if there is one.
@@ -173,6 +205,7 @@ impl Sidebar {
         inner.list.remove_all();
         let mut targets: Vec<Option<Location>> = Vec::new();
         let state = inner.state.borrow();
+        inner.unmounted.borrow_mut().clear();
 
         let add_header = |title: String, targets: &mut Vec<Option<Location>>| {
             let label = gtk4::Label::builder().label(title).xalign(0.0).build();
@@ -262,25 +295,30 @@ impl Sidebar {
             "drive-removable-media-symbolic",
             "drive-harddisk-symbolic",
         ]));
-        self.finish_row(
-            targets,
-            icon,
-            &volume.name,
-            volume.location.clone(),
-            trailing,
-        )
+        if let Some(location) = volume.location.clone() {
+            return self.finish_row(targets, icon, &volume.name, location, trailing);
+        }
+        // Not mounted: dimmed, and opening it mounts it.
+        let row = self.plain_row(&icon, &volume.name, trailing);
+        row.add_css_class("linder-unmounted");
+        row.set_tooltip_text(Some(&tr("Not mounted. Click to mount.")));
+        self.inner.list.append(&row);
+        self.inner
+            .unmounted
+            .borrow_mut()
+            .push((row.index(), volume.id.clone()));
+        targets.push(None);
+        row
     }
 
-    fn finish_row(
+    fn plain_row(
         &self,
-        targets: &mut Vec<Option<Location>>,
-        icon: gtk4::Image,
+        icon: &gtk4::Image,
         label: &str,
-        location: Location,
         trailing: Option<gtk4::Widget>,
     ) -> gtk4::ListBoxRow {
         let content = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-        content.append(&icon);
+        content.append(icon);
         content.append(
             &gtk4::Label::builder()
                 .label(label)
@@ -292,7 +330,18 @@ impl Sidebar {
         if let Some(trailing) = trailing {
             content.append(&trailing);
         }
-        let row = gtk4::ListBoxRow::builder().child(&content).build();
+        gtk4::ListBoxRow::builder().child(&content).build()
+    }
+
+    fn finish_row(
+        &self,
+        targets: &mut Vec<Option<Location>>,
+        icon: gtk4::Image,
+        label: &str,
+        location: Location,
+        trailing: Option<gtk4::Widget>,
+    ) -> gtk4::ListBoxRow {
+        let row = self.plain_row(&icon, label, trailing);
         self.inner.list.append(&row);
         dnd::add_target(
             &row,

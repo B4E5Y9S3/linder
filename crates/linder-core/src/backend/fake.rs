@@ -132,6 +132,21 @@ impl FakeBackend {
         publish_volumes(&mut state);
     }
 
+    fn mount_volume(&self, id: &str) -> Result<Location, CoreError> {
+        let mut state = self.state.borrow_mut();
+        let volume = state
+            .volumes
+            .iter_mut()
+            .find(|v| v.id == id)
+            .ok_or(CoreError::NotFound)?;
+        let location = volume
+            .location
+            .get_or_insert_with(|| Location::local(format!("/media/{id}")))
+            .clone();
+        publish_volumes(&mut state);
+        Ok(location)
+    }
+
     /// Removes a volume by id and tells everyone watching the volume list.
     pub fn remove_volume(&self, id: &str) {
         let mut state = self.state.borrow_mut();
@@ -350,6 +365,11 @@ impl Volumes for FakeBackend {
         let _ = sender.unbounded_send(state.volumes.clone());
         state.volume_watchers.push(sender);
         receiver.boxed_local()
+    }
+
+    fn mount(&self, id: &str, _ask: Option<::gio::MountOperation>) -> LocationFuture {
+        let mounted = self.mount_volume(id);
+        async move { mounted }.boxed_local()
     }
 
     fn eject(&self, id: &str) -> EjectFuture {
@@ -626,7 +646,7 @@ mod tests {
         Volume {
             id: id.into(),
             name: format!("Drive {id}"),
-            location: Location::local(format!("/run/media/u/{id}")),
+            location: Some(Location::local(format!("/run/media/u/{id}"))),
             icon_name: "drive-removable-media-usb".into(),
             can_eject: true,
         }
@@ -652,5 +672,20 @@ mod tests {
             crate::testutil::block_on(backend.eject("nope")),
             Err(CoreError::NotFound)
         );
+    }
+
+    #[test]
+    fn mounting_gives_the_folder_and_lists_it() {
+        use futures::StreamExt;
+        use futures::executor::block_on;
+        let fake = FakeBackend::new();
+        fake.add_volume(Volume {
+            location: None,
+            ..usb("phone")
+        });
+        let at = block_on(fake.mount("phone", None)).unwrap();
+        let listed = block_on(fake.watch_volumes().next()).unwrap();
+        assert_eq!(listed[0].location, Some(at));
+        assert_eq!(block_on(fake.mount("gone", None)), Err(CoreError::NotFound));
     }
 }

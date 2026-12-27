@@ -8,13 +8,14 @@ use futures::StreamExt;
 use gtk4::glib;
 use gtk4::prelude::*;
 use linder_core::backend::Backend;
+use linder_core::error::CoreError;
 use linder_core::launch::LaunchTab;
 use linder_core::session::{self, TabSnapshot};
 use linder_core::state::WindowState;
 use linder_core::{Action, Issue, ListingConfig, Location, Place, Scheme, State, paths, prefs};
 
 use crate::columns_view::ColumnsView;
-use crate::errors::message_for_eject;
+use crate::errors::{message_for_eject, message_for_mount};
 use crate::file_ops::FileOps;
 use crate::i18n::tr;
 use crate::live_prefs::LivePrefs;
@@ -164,7 +165,15 @@ pub fn present(
     }
 
     wire_pins(&sidebar, &settings);
-    wire_eject(&backend, &sidebar, &window);
+    wire_drives(&backend, &sidebar, window.upcast_ref(), {
+        let tabs = tabs.downgrade();
+        move |location| {
+            if let Some(view) = tabs.upgrade().and_then(|t| t.active_view()) {
+                view.go_to(Place::new(location));
+                view.focus_first();
+            }
+        }
+    });
     let ops = FileOps::new(&backend, &window, &sidebar, &settings, &live);
     ops.set_view_source({
         let tabs = tabs.downgrade();
@@ -638,19 +647,63 @@ impl Banner {
     }
 }
 
-/// The eject button on a drive: unmount it and report a failure.
-fn wire_eject(backend: &Rc<dyn Backend>, sidebar: &Sidebar, window: &gtk4::ApplicationWindow) {
+/// Mounting a drive from the sidebar, then `open`ing it, and the eject button.
+pub fn wire_drives(
+    backend: &Rc<dyn Backend>,
+    sidebar: &Sidebar,
+    window: &gtk4::Window,
+    open: impl Fn(Location) + 'static,
+) {
+    let open: Rc<dyn Fn(Location)> = Rc::new(open);
+    sidebar.connect_mount({
+        let (backend, window) = (backend.clone(), window.downgrade());
+        let busy: Rc<RefCell<Vec<String>>> = Rc::default();
+        let open = open.clone();
+        move |id| {
+            // A second click while the first is still at it would only fail.
+            if busy.borrow().contains(&id) {
+                return;
+            }
+            busy.borrow_mut().push(id.clone());
+            let (backend, window, open, busy) =
+                (backend.clone(), window.clone(), open.clone(), busy.clone());
+            glib::spawn_future_local(async move {
+                // GTK's own dialog for passphrases, with its "remember" choices.
+                let ask = gtk4::MountOperation::new(window.upgrade().as_ref());
+                let mounted = backend.mount(&id, Some(ask.upcast())).await;
+                busy.borrow_mut().retain(|b| *b != id);
+                match mounted {
+                    Ok(location) => open(location),
+                    Err(CoreError::Cancelled) => {}
+                    Err(error) => gtk4::AlertDialog::builder()
+                        .message(tr("The drive could not be mounted."))
+                        .detail(message_for_mount(&error))
+                        .build()
+                        .show(window.upgrade().as_ref()),
+                }
+            });
+        }
+    });
     sidebar.connect_eject({
-        let (backend, window) = (backend.clone(), window.clone());
+        let (backend, window) = (backend.clone(), window.downgrade());
+        let (sidebar_now, open) = (sidebar.clone(), open.clone());
         move |id| {
             let (backend, window) = (backend.clone(), window.clone());
+            // Asked before the drive leaves the list.
+            let was_there = sidebar_now.is_on(&id);
+            let open = open.clone();
             glib::spawn_future_local(async move {
-                if let Err(error) = backend.eject(&id).await {
+                let ejected = backend.eject(&id).await;
+                // As other file managers do, leave the folder of a drive that is gone.
+                if ejected.is_ok() && was_there {
+                    open(Location::local(paths::home_dir()));
+                }
+                if let Err(error) = ejected {
                     gtk4::AlertDialog::builder()
                         .message(tr("The drive could not be ejected."))
                         .detail(message_for_eject(&error))
                         .build()
-                        .show(Some(&window));
+                        .show(window.upgrade().as_ref());
                 }
             });
         }

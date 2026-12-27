@@ -118,3 +118,4 @@ notebook.linder-tabs > header > tabs > tab {
   background-color: alpha(currentColor, 0.1);
   border-radius: 6px;
 }
+.linder-unmounted { opacity: 0.55; }
