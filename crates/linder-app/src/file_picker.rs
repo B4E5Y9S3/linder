@@ -232,6 +232,34 @@ fn serve(backend: Rc<dyn Backend>, live: LivePrefs, ended: glib::MainLoop) -> bo
     true
 }
 
+/// Takes light or dark, and the theme, from where the desktop keeps them (nwg-look writes them
+/// there). GTK would normally learn this through the portal, which this process must not ask
+/// (`GDK_DEBUG=no-portals`). Read for every dialog, so a change needs no restart.
+fn follow_desktop_theme() {
+    const SCHEMA: &str = "org.gnome.desktop.interface";
+    let Some(schema) =
+        gio::SettingsSchemaSource::default().and_then(|source| source.lookup(SCHEMA, true))
+    else {
+        return;
+    };
+    let Some(gtk) = gtk4::Settings::default() else {
+        return;
+    };
+    let desktop = gio::Settings::new(SCHEMA);
+    let dark = schema.has_key("color-scheme") && desktop.string("color-scheme") == "prefer-dark";
+    if schema.has_key("gtk-theme") {
+        gtk.set_gtk_theme_name(Some(&desktop.string("gtk-theme")));
+    }
+    gtk.set_gtk_application_prefer_dark_theme(dark);
+    // GTK 4.20 and later have their own setting for this.
+    if let Some(property) = gtk.find_property("gtk-interface-color-scheme")
+        && let Some(values) = glib::EnumClass::with_type(property.value_type())
+        && let Some(value) = values.to_value_by_nick(if dark { "dark" } else { "light" })
+    {
+        gtk.set_property_from_value("gtk-interface-color-scheme", &value);
+    }
+}
+
 /// Shows the window for one call and answers it, once.
 #[allow(clippy::too_many_arguments)]
 fn open(
@@ -253,6 +281,7 @@ fn open(
             invocation.return_value(Some(&reply(answer, &choices)));
         }
     };
+    follow_desktop_theme();
     let cancel = picker_window::open(backend, live, request, done);
     // The caller takes its request back through this object.
     if let (Some(handle), Some(info)) = (handle, interface("org.freedesktop.impl.portal.Request")) {
