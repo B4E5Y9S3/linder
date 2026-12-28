@@ -953,7 +953,9 @@ impl Inner {
             | KeyAction::PreviousTab
             | KeyAction::GoToTab(_)
             | KeyAction::SwitchPane
-            | KeyAction::EditLocation => {}
+            | KeyAction::EditLocation
+            | KeyAction::Undo
+            | KeyAction::Redo => {}
         }
     }
 

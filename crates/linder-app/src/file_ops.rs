@@ -13,6 +13,7 @@ use linder_core::clipboard::ClipboardFiles;
 use linder_core::transfer::{
     self, Failure, Item as TransferItem, Mode, Resolver, TransferProgress,
 };
+use linder_core::undo::{Changes, Journal, Record, UndoError};
 use linder_core::{
     CoreError, Entry, Hooks, Jobs, Location, Operation, Outcome, Scheme, State, state, terminal,
 };
@@ -265,12 +266,74 @@ impl FileOps {
         }
     }
 
+    /// Files what an operation did, so that it can be undone.
+    fn remember(&self, operation: &Operation, changes: &Changes) {
+        let Some(label) = undo_label(operation) else {
+            return;
+        };
+        let (backend, changes) = (self.0.backend.clone(), changes.take());
+        glib::spawn_future_local(async move {
+            if let Some(record) = Record::new(&*backend, label, changes).await {
+                JOURNAL.with_borrow_mut(|journal| journal.push(record));
+            }
+        });
+    }
+
+    /// Takes the last action back, or with `redo` does it again (D-064).
+    pub fn undo(&self, redo: bool) {
+        // One at a time: the next depends on how this one ends.
+        if REVERTING.get() {
+            return;
+        }
+        let Some(record) = JOURNAL.with_borrow_mut(|journal| journal.take(redo)) else {
+            return;
+        };
+        REVERTING.set(true);
+        let ops = self.clone();
+        glib::spawn_future_local(async move {
+            let label = record.label.clone();
+            let reverted = record.revert(&*ops.0.backend).await;
+            REVERTING.set(false);
+            match reverted {
+                Ok(back) => {
+                    for (from, to) in back.moves() {
+                        ops.follow_pins(from, to);
+                    }
+                    JOURNAL.with_borrow_mut(|journal| journal.put_back(back, redo));
+                }
+                Err(error) => {
+                    let title = if redo {
+                        tr("Can’t redo")
+                    } else {
+                        tr("Can’t undo")
+                    };
+                    let detail = match error {
+                        UndoError::Changed => {
+                            tr("Something has changed since, so nothing was touched.")
+                        }
+                        UndoError::Failed(error) => message_for_operation(&error),
+                    };
+                    ops.alert(format!("{title} “{label}”"), detail);
+                }
+            }
+        });
+    }
+
     /// Runs a quick operation; the columns follow the filesystem's own change events.
     fn run(&self, operation: Operation) {
-        let (_, job) = self.0.jobs.start(self.0.backend.clone(), operation.clone());
+        let changes = Changes::default();
+        let hooks = Hooks {
+            changes: Some(changes.clone()),
+            ..Hooks::default()
+        };
+        let (_, job) = self
+            .0
+            .jobs
+            .start_with(self.0.backend.clone(), operation.clone(), hooks);
         let ops = self.clone();
         glib::spawn_future_local(async move {
             let result = job.await;
+            ops.remember(&operation, &changes);
             ops.finished(operation, result);
         });
     }
@@ -313,7 +376,9 @@ impl FileOps {
         let title = title_of(&operation);
         let state = Rc::new(RefCell::new(TransferProgress::default()));
         let id_cell = Rc::new(Cell::new(0_u64));
+        let changes = Changes::default();
         let hooks = Hooks {
+            changes: Some(changes.clone()),
             observer: Some(Rc::new({
                 let state = state.clone();
                 move |progress| *state.borrow_mut() = progress.clone()
@@ -340,6 +405,8 @@ impl FileOps {
         glib::spawn_future_local(async move {
             let result = job.await;
             ops.0.dialogs.borrow_mut().remove(&id);
+            // Also after a failure or a cancel: what was done stays done, and can be undone.
+            ops.remember(&operation, &changes);
             ops.background_finished(id, &operation, result);
         });
     }
@@ -725,6 +792,12 @@ impl FileOps {
         items.push(self.item(tr("Open in Terminal"), move |ops| {
             ops.open_terminal(&dir);
         }));
+        for (redo, verb) in [(false, tr("Undo")), (true, tr("Redo"))] {
+            let next = JOURNAL.with_borrow(|journal| journal.next(redo).map(str::to_owned));
+            if let Some(label) = next {
+                items.push(self.item(format!("{verb} {label}"), move |ops| ops.undo(redo)));
+            }
+        }
         items
     }
 
@@ -751,6 +824,37 @@ impl FileOps {
 
 fn locations(entries: &[Entry]) -> Vec<Location> {
     entries.iter().map(|e| e.location.clone()).collect()
+}
+
+thread_local! {
+    /// What can be undone, shared by all windows and gone when Linder quits.
+    static JOURNAL: RefCell<Journal> = RefCell::default();
+    static REVERTING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// What Undo calls an operation; `None` for those that cannot be taken back.
+fn undo_label(operation: &Operation) -> Option<String> {
+    Some(match operation {
+        Operation::NewFolder { .. } => tr("New Folder"),
+        Operation::Rename { .. } => tr("Rename"),
+        Operation::Trash { .. } => tr("Move to Trash"),
+        Operation::Transfer {
+            mode: Mode::Move, ..
+        } => tr("Move"),
+        Operation::Transfer { items, .. } => {
+            if items
+                .iter()
+                .all(|i| i.src.parent().as_ref() == Some(&i.dest_dir))
+            {
+                tr("Duplicate")
+            } else {
+                tr("Copy")
+            }
+        }
+        Operation::Delete { .. } | Operation::Restore { .. } | Operation::EmptyTrash => {
+            return None;
+        }
+    })
 }
 
 /// What the panel calls an operation.
