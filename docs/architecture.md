@@ -42,6 +42,7 @@ knows nothing about GIO's file/I-O side (it only uses GTK's own list-model types
 | `filemanager` | What a "Show in folder" request opens, and the per-user service file (D-055). The app serves the D-Bus object. |
 | `picker` | What a file dialog request accepts, its type filters, and the line in the portal configuration (D-057). The app has the D-Bus service and the window. |
 | `typed_path` | What a path typed into the path bar means, and Tab completion (D-058). |
+| `undo` | What operations did, and taking it back and doing it again (D-064). |
 | `open` | Which application gets which of several files (D-059). |
 | `quicklook` | How Quick Look shows a file, and reading the start of a text file (D-061). |
 | `tabs` | Which tab goes where: the index rules behind opening, closing and switching tabs. |
@@ -105,5 +106,5 @@ system icon theme (setting arrives in 0.0.7).
 
 ## Out of scope for 0.1.0
 
-(Drag-and-drop and Quick Look have since been built.) Spotlight-like search, tags, undo, network locations,
+(Drag-and-drop and Quick Look have since been built.) Spotlight-like search, tags, network locations,
 Flatpak/AUR packaging.

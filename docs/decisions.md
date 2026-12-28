@@ -308,3 +308,8 @@ through the folder `gvfs` gives them, so every feature works on them unchanged; 
 ## D-063 · Animations · Accepted · 2026-12-27
 All movement is 150 ms and lives in the app's `motion` module. `[appearance] animations = false` turns GTK's animation switch off for Linder.
 Opening and closing windows is left to the compositor.
+
+## D-064 · Undo · Accepted · 2026-12-27
+Operations note what they did as three kinds of change: appeared, went to the trash, moved (`linder_core::undo`). Reverting a change gives
+another of the three, so redo is the same code. Everything is checked before anything is touched. This replaces the unused
+`Operation::inverse` that was kept for it.
