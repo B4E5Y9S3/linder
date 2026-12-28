@@ -17,6 +17,7 @@ use crate::telemetry::next_op_id;
 use crate::transfer::{
     self, Choice, Decision, Failure, Item, Mode, Observer, Resolver, TransferProgress,
 };
+use crate::undo::{Change, Changes};
 
 /// One thing to do to the filesystem.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,6 +57,8 @@ pub struct Hooks {
     /// Asked what to do when a copy or move finds something at the destination. Without it,
     /// such items are skipped.
     pub resolver: Option<Resolver>,
+    /// Filled with what the job does, for undo.
+    pub changes: Option<Changes>,
 }
 
 struct Context {
@@ -63,6 +66,7 @@ struct Context {
     resolver: Resolver,
     /// A file that is half written, to delete if the job is cancelled.
     partial: Rc<RefCell<Option<Location>>>,
+    changes: Changes,
 }
 
 impl Operation {
@@ -81,24 +85,6 @@ impl Operation {
             Self::Transfer {
                 mode: Mode::Move, ..
             } => "move",
-        }
-    }
-
-    /// The operation that would reverse this one, where there is a simple one. Nothing uses
-    /// it yet: undo is not part of v1.
-    pub fn inverse(&self, outcome: &Outcome) -> Option<Operation> {
-        let Outcome::At(now) = outcome else {
-            return None;
-        };
-        match self {
-            Self::NewFolder { .. } | Self::Restore { .. } => Some(Self::Trash {
-                items: vec![now.clone()],
-            }),
-            Self::Rename { item, .. } => Some(Self::Rename {
-                item: now.clone(),
-                name: item.file_name()?.to_owned(),
-            }),
-            _ => None,
         }
     }
 
@@ -136,6 +122,13 @@ impl Operation {
         };
         match self {
             Self::NewFolder { parent, base } => {
+                let note = |at: Location| {
+                    context
+                        .changes
+                        .borrow_mut()
+                        .push(Change::Appeared(at.clone()));
+                    Outcome::At(at)
+                };
                 let mut n = 1;
                 loop {
                     let name = if n == 1 {
@@ -145,12 +138,31 @@ impl Operation {
                     };
                     match backend.make_dir(&parent, name.as_ref()).await {
                         Err(CoreError::AlreadyExists) => n += 1,
-                        other => return other.map(Outcome::At),
+                        other => return other.map(note),
                     }
                 }
             }
-            Self::Rename { item, name } => backend.rename(&item, &name).await.map(Outcome::At),
-            Self::Trash { items } => each(&items, &report, |item| backend.trash(item)).await,
+            Self::Rename { item, name } => {
+                let renamed = backend.rename(&item, &name).await?;
+                context.changes.borrow_mut().push(Change::Moved {
+                    from: item,
+                    to: renamed.clone(),
+                });
+                Ok(Outcome::At(renamed))
+            }
+            Self::Trash { items } => {
+                each(&items, &report, |item| {
+                    let (trashing, item) = (backend.trash(item), item.clone());
+                    let changes = context.changes.clone();
+                    async move {
+                        trashing.await?;
+                        changes.borrow_mut().push(Change::Gone(item));
+                        Ok(())
+                    }
+                    .boxed_local()
+                })
+                .await
+            }
             Self::Delete { items } => {
                 let total = items.len() as u64;
                 let mut failures = Vec::new();
@@ -213,6 +225,7 @@ impl Operation {
                     context.resolver.clone(),
                     context.observer.clone(),
                     context.partial.clone(),
+                    context.changes.clone(),
                 )
                 .await?;
                 Ok(if failures.is_empty() {
@@ -317,6 +330,7 @@ impl Jobs {
             observer,
             resolver,
             partial: partial.clone(),
+            changes: hooks.changes.unwrap_or_default(),
         };
         let work_backend = backend.clone();
         let (work, handle) =
