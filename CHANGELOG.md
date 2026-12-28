@@ -5,6 +5,13 @@ Versioning: Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-28
+
+### Features
+
+- **core:** Record what file operations do, so they can be undone and redone
+- **app:** Undo (Ctrl+Z) and redo (Ctrl+Shift+Z) for move, copy, rename, new folder, duplicate and Move to Trash
+
 ## [0.6.0] - 2026-12-27
 
 ### Features
