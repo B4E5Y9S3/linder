@@ -19,6 +19,7 @@ Native GTK4 + Rust. Wayland-first. Finder for macOS, Linder for Linux.
 - **Drag and drop** to folders, columns, the sidebar, the path bar and tabs, and to and from other programs: moves on
   one drive, copies across (Ctrl copies, Shift moves).
 - **Keyboard first**: every feature has a key; the keys are configurable.
+- **Undo and redo** (Ctrl+Z, Ctrl+Shift+Z) for moving, copying, renaming, new folders, duplicates and the Trash.
 - **Drives and phones**: click to mount (with a passphrase prompt for encrypted ones), eject from the sidebar.
 - Sidebar with pinned folders, places and drives, Trash with Put Back, Open With, Open in Terminal.
 - **Quick Look**: press Space to see images, text, PDF, audio and video without opening them.

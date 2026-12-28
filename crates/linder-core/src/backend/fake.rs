@@ -447,6 +447,22 @@ impl Mutator for FakeBackend {
         })())
     }
 
+    fn find_trashed(&self, original: &Location) -> LocationFuture {
+        let found = original.local_path().and_then(|original| {
+            self.state
+                .borrow()
+                .trash
+                .iter()
+                .filter(|(_, (from, _))| from == original)
+                .map(|(name, _)| name.clone())
+                .max_by_key(|name| (name.len(), name.clone()))
+        });
+        let found = found
+            .map(|name| Location::trash().child(&name))
+            .ok_or(CoreError::NotFound);
+        async move { found }.boxed_local()
+    }
+
     fn trash(&self, item: &Location) -> UnitFuture {
         done(self.existing(item).map(|path| {
             let nodes = self

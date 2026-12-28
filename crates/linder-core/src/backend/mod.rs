@@ -150,6 +150,9 @@ pub trait Mutator {
     /// Gives the folder `dst` the permissions and times of `src`, once its contents are in.
     fn copy_folder_attributes(&self, src: &Location, dst: &Location) -> UnitFuture;
 
+    /// The item in the top level of the trash that was at `original`, the latest if several.
+    fn find_trashed(&self, original: &Location) -> LocationFuture;
+
     /// Puts an item from the top level of the trash back where it came from and returns that
     /// location.
     fn restore(&self, item: &Location) -> LocationFuture;

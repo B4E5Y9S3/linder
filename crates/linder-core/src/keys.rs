@@ -36,11 +36,15 @@ pub enum Action {
     EditLocation,
     /// Look at the selected files without opening them.
     QuickLook,
+    /// Take the last file operation back.
+    Undo,
+    /// Do what was undone again.
+    Redo,
 }
 
 impl Action {
     /// Every action, in the order conflicts are reported.
-    pub const ALL: [Action; 31] = [
+    pub const ALL: [Action; 33] = [
         Action::ColumnNext,
         Action::ColumnPrevious,
         Action::Back,
@@ -72,6 +76,8 @@ impl Action {
         Action::SwitchPane,
         Action::EditLocation,
         Action::QuickLook,
+        Action::Undo,
+        Action::Redo,
     ];
 
     /// The name used in `settings.toml`.
@@ -99,6 +105,8 @@ impl Action {
             Self::SwitchPane => "switch_pane",
             Self::EditLocation => "edit_location",
             Self::QuickLook => "quick_look",
+            Self::Undo => "undo",
+            Self::Redo => "redo",
             Self::GoToTab(n) => {
                 const NAMES: [&str; 9] = [
                     "tab_1", "tab_2", "tab_3", "tab_4", "tab_5", "tab_6", "tab_7", "tab_8", "tab_9",
@@ -119,6 +127,8 @@ impl Action {
                 | Self::GoToTab(_)
                 | Self::SwitchPane
                 | Self::EditLocation
+                | Self::Undo
+                | Self::Redo
         )
     }
 
@@ -151,6 +161,8 @@ impl Action {
             Self::SwitchPane => &["F6"],
             Self::EditLocation => &["<Ctrl>l"],
             Self::QuickLook => &["space"],
+            Self::Undo => &["<Ctrl>z"],
+            Self::Redo => &["<Ctrl><Shift>z"],
             Self::GoToTab(n) => {
                 const KEYS: [&str; 9] = [
                     "<Alt>1", "<Alt>2", "<Alt>3", "<Alt>4", "<Alt>5", "<Alt>6", "<Alt>7", "<Alt>8",

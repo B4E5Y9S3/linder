@@ -657,6 +657,27 @@ impl Mutator for GioBackend {
         .boxed_local()
     }
 
+    fn find_trashed(&self, original: &Location) -> LocationFuture {
+        let wanted = original.local_path().map(std::path::Path::to_path_buf);
+        async move {
+            let wanted = wanted.ok_or(CoreError::Unsupported)?;
+            // The trash service can miss what was just moved there unless someone is watching,
+            // and may take a moment: hold a watch and ask again for a while.
+            let _watch = gio_file(&Location::trash())
+                .monitor_directory(::gio::FileMonitorFlags::NONE, ::gio::Cancellable::NONE);
+            for attempt in 0..25 {
+                if attempt > 0 {
+                    glib::timeout_future(std::time::Duration::from_millis(200)).await;
+                }
+                if let Some(found) = newest_in_trash(&wanted).await? {
+                    return Ok(found);
+                }
+            }
+            Err(CoreError::NotFound)
+        }
+        .boxed_local()
+    }
+
     fn restore(&self, item: &Location) -> LocationFuture {
         let file = gio_file(item);
         async move {
@@ -682,6 +703,44 @@ impl Mutator for GioBackend {
         }
         .boxed_local()
     }
+}
+
+/// The latest item in the trash that came from `wanted`.
+async fn newest_in_trash(wanted: &std::path::Path) -> Result<Option<Location>, CoreError> {
+    let failed = |e: glib::Error| change_failed("look in the trash", &e);
+    let files = gio_file(&Location::trash())
+        .enumerate_children_future(
+            "standard::name,trash::orig-path,trash::deletion-date",
+            FileQueryInfoFlags::NOFOLLOW_SYMLINKS,
+            glib::Priority::DEFAULT,
+        )
+        .await
+        .map_err(failed)?;
+    // The date is ISO 8601, so the latest is also the greatest text.
+    let mut latest: Option<(String, std::path::PathBuf)> = None;
+    loop {
+        let batch = files
+            .next_files_future(200, glib::Priority::DEFAULT)
+            .await
+            .map_err(failed)?;
+        if batch.is_empty() {
+            break;
+        }
+        for info in batch {
+            let from = info.attribute_byte_string("trash::orig-path");
+            if from.is_none_or(|f| std::path::Path::new(f.as_str()) != wanted) {
+                continue;
+            }
+            let date = info
+                .attribute_string("trash::deletion-date")
+                .map(|d| d.to_string())
+                .unwrap_or_default();
+            if latest.as_ref().is_none_or(|(best, _)| date >= *best) {
+                latest = Some((date, info.name()));
+            }
+        }
+    }
+    Ok(latest.map(|(_, name)| Location::trash().child(name.as_os_str())))
 }
 
 async fn default_app_for(file: &File) -> Option<String> {

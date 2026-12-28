@@ -15,6 +15,7 @@ use crate::backend::Backend;
 use crate::entry::{Entry, EntryKind};
 use crate::error::CoreError;
 use crate::location::Location;
+use crate::undo::{Change, Changes};
 
 /// What to do with the items.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -154,6 +155,10 @@ struct Runner<'a> {
     /// The file being written, which is deleted if the job is cancelled.
     partial: Rc<RefCell<Option<Location>>>,
     failures: RefCell<Vec<Failure>>,
+    /// What has been done, for undo.
+    changes: Changes,
+    /// Above zero inside a folder that is new as a whole and noted as one.
+    within_new: Cell<u32>,
     /// Bytes and items below each folder, from the scan.
     sizes: RefCell<HashMap<Location, (u64, u64)>>,
 }
@@ -168,6 +173,7 @@ pub async fn run(
     resolver: Resolver,
     observer: Observer,
     partial: Rc<RefCell<Option<Location>>>,
+    changes: Changes,
 ) -> Result<Vec<Failure>, CoreError> {
     check(&items)?;
     let runner = Runner {
@@ -180,6 +186,8 @@ pub async fn run(
         partial,
         failures: RefCell::default(),
         sizes: RefCell::default(),
+        changes,
+        within_new: Cell::new(0),
     };
     runner.progress.borrow_mut().scanning = true;
     runner.notify();
@@ -237,6 +245,21 @@ impl Runner<'_> {
             progress.items_done += items;
         }
         self.notify();
+    }
+
+    /// Notes that `src` is now at `dst`. Replaced files are not noted: they cannot come back.
+    fn note(&self, src: &Location, dst: &Location) {
+        if self.within_new.get() > 0 {
+            return;
+        }
+        let change = match self.mode {
+            Mode::Copy => Change::Appeared(dst.clone()),
+            Mode::Move => Change::Moved {
+                from: src.clone(),
+                to: dst.clone(),
+            },
+        };
+        self.changes.borrow_mut().push(change);
     }
 
     fn record(&self, item: &Location, dest_dir: &Location, error: CoreError) {
@@ -359,6 +382,9 @@ impl Runner<'_> {
             if self.mode == Mode::Move {
                 match self.backend.move_item(&src.location, &dst, overwrite).await {
                     Ok(()) => {
+                        if !overwrite {
+                            self.note(&src.location, &dst);
+                        }
                         self.add_done(weight);
                         return Ok(true);
                     }
@@ -450,6 +476,9 @@ impl Runner<'_> {
             self.fail(&src.location, dest_dir, error)?;
             return Ok(false);
         }
+        if !overwrite {
+            self.note(&src.location, &dst);
+        }
         Ok(true)
     }
 
@@ -480,8 +509,25 @@ impl Runner<'_> {
             }
         };
         let mut complete = true;
+        let new = u32::from(!existed);
+        self.within_new.set(self.within_new.get() + new);
+        let mut stopped = None;
         for child in &children {
-            complete &= self.node(child, dst).await?;
+            match self.node(child, dst).await {
+                Ok(done) => complete &= done,
+                Err(error) => {
+                    stopped = Some(error);
+                    break;
+                }
+            }
+        }
+        self.within_new.set(self.within_new.get() - new);
+        if let Some(error) = stopped {
+            // What was copied of a new folder is there and can be taken back.
+            if !existed && self.mode == Mode::Copy {
+                self.note(&src.location, dst);
+            }
+            return Err(error);
         }
         self.add_done((0, 1));
         if !existed {
@@ -497,6 +543,10 @@ impl Runner<'_> {
                 self.fail(&src.location, dest_dir, error)?;
                 return Ok(false);
             }
+        }
+        // A half-moved folder is in two places; there is no one way back.
+        if !existed && (complete || self.mode == Mode::Copy) {
+            self.note(&src.location, dst);
         }
         Ok(complete)
     }

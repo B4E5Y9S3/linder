@@ -53,6 +53,8 @@ applied: the bindings in use stay, and the banner says why.
 | `switch_pane` | `F6` |
 | `edit_location` | `<Ctrl>l` |
 | `quick_look` | `space` |
+| `undo` | `<Ctrl>z` |
+| `redo` | `<Ctrl><Shift>z` |
 
 Up, Down, type-ahead and the keys of the selection (Shift+arrows, Ctrl+A) belong to the list and are not configurable.
 

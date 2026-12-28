@@ -390,6 +390,7 @@ pub fn present(
     keys.connect_key_pressed({
         let (tabs, bindings, sidebar) = (tabs.downgrade(), bindings.clone(), sidebar.clone());
         let pathbar = pathbar.clone();
+        let ops = ops.clone();
         move |controller, key, _, state| {
             // A text field being edited gets every key.
             let typing = controller
@@ -419,6 +420,8 @@ pub fn present(
                     }
                 }
                 Some(Action::EditLocation) => pathbar.edit(),
+                Some(Action::Undo) => ops.undo(false),
+                Some(Action::Redo) => ops.undo(true),
                 _ => return glib::Propagation::Proceed,
             }
             glib::Propagation::Stop

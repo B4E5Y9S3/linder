@@ -25,8 +25,8 @@ mutation starts only after the read-only half is solid.
 | 0.3.1 | Fix: `linder /folder` keeps the saved tabs (D-060) | built, awaiting owner verification | |
 | 0.4.0 | Quick Look | done (verified by owner) | [steps/0.4.0-quick-look.md](steps/0.4.0-quick-look.md) |
 | 0.5.0 | Drives, phones (MTP) and mounting | done (verified by owner: partitions, Android) | [steps/0.5.0-drives-and-devices.md](steps/0.5.0-drives-and-devices.md) |
-| 0.6.0 | Animations | built, awaiting owner verification | [steps/0.6.0-animations.md](steps/0.6.0-animations.md) |
-| 0.7.0 | Undo and redo | agreed, not started | |
+| 0.6.0 | Animations | done | [steps/0.6.0-animations.md](steps/0.6.0-animations.md) |
+| 0.7.0 | Undo and redo | built, awaiting owner verification | [steps/0.7.0-undo.md](steps/0.7.0-undo.md) |
 | 0.8.0 | Connect to network servers (SMB, SFTP) | after undo, not started | |
 
 ## After 0.1.0 (not scheduled)
