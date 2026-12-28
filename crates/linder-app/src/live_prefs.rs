@@ -150,6 +150,7 @@ impl LivePrefs {
         let changes = prefs::diff(&previous, &new);
         *self.0.issues.borrow_mut() = issues.clone();
         *self.0.current.borrow_mut() = new.clone();
+        crate::motion::follow(new.animations);
         tracing::info!(?changes, issues = issues.len(), "settings reloaded");
         let listeners: Vec<Listener> = self.0.listeners.borrow().clone();
         if changes.any() {

@@ -145,6 +145,7 @@ impl Look {
         widget.set_vexpand(true);
         widget.set_hexpand(true);
         self.body.append(widget);
+        crate::motion::fade_in(widget);
     }
 
     /// The icon and facts, for what cannot be shown.

@@ -6,6 +6,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gtk4::gio;
+use gtk4::glib;
 use gtk4::prelude::*;
 use linder_core::Location;
 use linder_core::backend::Volume;
@@ -38,6 +39,10 @@ struct Inner {
     on_open: RefCell<Option<OpenHandler>>,
     on_eject: RefCell<Option<EjectHandler>>,
     on_mount: RefCell<Option<EjectHandler>>,
+    /// The row of each drive, by name: a drive's id changes when it is mounted.
+    drive_rows: RefCell<Vec<(String, gtk4::ListBoxRow)>>,
+    /// Drives that have just appeared, to fade in.
+    fresh: RefCell<Vec<String>>,
     /// The rows of drives that are not mounted, with their ids.
     unmounted: RefCell<Vec<(i32, String)>>,
     on_unpin: RefCell<Option<OpenHandler>>,
@@ -73,6 +78,8 @@ impl Sidebar {
             on_eject: RefCell::new(None),
             on_mount: RefCell::new(None),
             unmounted: RefCell::default(),
+            drive_rows: RefCell::default(),
+            fresh: RefCell::default(),
             on_unpin: RefCell::new(None),
             on_drop: RefCell::new(None),
         });
@@ -138,8 +145,37 @@ impl Sidebar {
 
     /// Sets the drives and devices.
     pub fn set_volumes(&self, volumes: Vec<Volume>) {
+        let before: Vec<String> = self
+            .inner
+            .drive_rows
+            .borrow()
+            .iter()
+            .map(|(name, _)| name.clone())
+            .collect();
+        // Nothing fades when the list is first filled.
+        if !before.is_empty() {
+            *self.inner.fresh.borrow_mut() = volumes
+                .iter()
+                .map(|v| v.name.clone())
+                .filter(|name| !before.contains(name))
+                .collect();
+        }
+        let mut leaving = false;
+        for (name, row) in self.inner.drive_rows.borrow().iter() {
+            if !volumes.iter().any(|v| v.name == *name) {
+                row.add_css_class("linder-gone");
+                leaving = true;
+            }
+        }
         self.inner.state.borrow_mut().volumes = volumes;
-        self.rebuild();
+        if leaving {
+            // Rebuilt from the newest list once the fade is over.
+            let sidebar = self.clone();
+            let delay = std::time::Duration::from_millis(u64::from(crate::motion::DURATION_MS));
+            glib::timeout_add_local_once(delay, move || sidebar.rebuild());
+        } else {
+            self.rebuild();
+        }
     }
 
     /// Whether the current place is on the drive with this id.
@@ -206,6 +242,7 @@ impl Sidebar {
         let mut targets: Vec<Option<Location>> = Vec::new();
         let state = inner.state.borrow();
         inner.unmounted.borrow_mut().clear();
+        inner.drive_rows.borrow_mut().clear();
 
         let add_header = |title: String, targets: &mut Vec<Option<Location>>| {
             let label = gtk4::Label::builder().label(title).xalign(0.0).build();
@@ -252,7 +289,14 @@ impl Sidebar {
             let eject = volume
                 .can_eject
                 .then(|| self.eject_button(&volume.id, &volume.name));
-            self.add_row_with_themed_icon(&mut targets, volume, eject);
+            let row = self.add_row_with_themed_icon(&mut targets, volume, eject);
+            if inner.fresh.borrow().contains(&volume.name) {
+                crate::motion::fade_in(&row);
+            }
+            inner
+                .drive_rows
+                .borrow_mut()
+                .push((volume.name.clone(), row));
         }
         if !state.without_trash {
             self.add_row(
@@ -264,6 +308,7 @@ impl Sidebar {
             );
         }
         drop(state);
+        inner.fresh.borrow_mut().clear();
 
         *inner.targets.borrow_mut() = targets;
         self.select_current();

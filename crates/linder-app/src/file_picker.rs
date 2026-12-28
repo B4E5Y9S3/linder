@@ -311,6 +311,7 @@ pub fn run(backend: Rc<dyn Backend>) -> ExitCode {
         return ExitCode::FAILURE;
     }
     let live = LivePrefs::start();
+    crate::motion::follow(live.get().animations);
     if let Some(display) = gdk::Display::default() {
         icons::apply(&display, live.get().icon_theme);
         style::install(&display);

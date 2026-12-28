@@ -119,3 +119,8 @@ notebook.linder-tabs > header > tabs > tab {
   border-radius: 6px;
 }
 .linder-unmounted { opacity: 0.55; }
+@keyframes linder-fade-a { from { opacity: 0; } to { opacity: 1; } }
+@keyframes linder-fade-b { from { opacity: 0; } to { opacity: 1; } }
+.linder-fade-a { animation: linder-fade-a 150ms ease-out; }
+.linder-fade-b { animation: linder-fade-b 150ms ease-out; }
+row.linder-gone { opacity: 0; transition: opacity 150ms ease-out; }

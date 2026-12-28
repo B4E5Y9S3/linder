@@ -21,6 +21,7 @@ mod keymap;
 mod live_prefs;
 mod logging;
 mod menu;
+mod motion;
 mod pathbar;
 mod picker_window;
 mod pool;

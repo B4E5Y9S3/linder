@@ -61,6 +61,7 @@ pub fn run(backend: Rc<dyn Backend>, arguments: &[String]) -> ExitCode {
     app.connect_startup({
         move |app| {
             file_manager::serve(app, requested.clone());
+            crate::motion::follow(live.get().animations);
             if let Some(display) = gdk::Display::default() {
                 icons::apply(&display, live.get().icon_theme);
                 style::install(&display);

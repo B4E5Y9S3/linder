@@ -102,6 +102,9 @@ struct Inner {
     nav: RefCell<Navigation>,
     slots: RefCell<Vec<Slot>>,
     container: gtk4::Box,
+    /// Which scroll and which closing animation is the current one.
+    glide: Rc<Cell<u64>>,
+    closing: Rc<Cell<u64>>,
     scrolled: gtk4::ScrolledWindow,
     preview: PreviewPane,
     /// How every column orders and filters its listing.
@@ -172,6 +175,8 @@ impl ColumnsView {
             nav: RefCell::new(Navigation::new(root.clone(), None)),
             slots: RefCell::new(Vec::new()),
             container,
+            glide: Rc::default(),
+            closing: Rc::default(),
             scrolled,
             preview: PreviewPane::new(),
             config: Cell::new(ListingConfig::default()),
@@ -386,6 +391,7 @@ impl Inner {
         let column = Column::new();
         column.set_width(self.column_width.get());
         column.set_dir(dir.clone());
+        crate::motion::fade_in(column.widget());
         if let Some(previous) = self.slots.borrow().last() {
             previous.column.set_open_folder(Some(dir.clone()));
         }
@@ -589,8 +595,20 @@ impl Inner {
             column.set_open_folder(None);
         }
         let removed: Vec<Slot> = self.slots.borrow_mut().split_off(keep);
+        // Holding the old width while it shrinks lets the view glide back instead of jumping.
+        let width = self.container.width();
         for slot in &removed {
             self.container.remove(slot.column.widget());
+        }
+        if !removed.is_empty() {
+            let container = self.container.clone();
+            crate::motion::tween(
+                &self.container,
+                &self.closing,
+                f64::from(width),
+                0.0,
+                move |w| container.set_size_request(w as i32, -1),
+            );
         }
         drop(removed);
         if self.active.get() >= keep {
@@ -1263,10 +1281,22 @@ impl Inner {
             upper = adjustment.upper(),
             "scrolling a column into view"
         );
-        if x < adjustment.value() {
-            adjustment.set_value(x);
+        let target = if x < adjustment.value() {
+            x
         } else if x + width > adjustment.value() + adjustment.page_size() {
-            adjustment.set_value(x + width - adjustment.page_size());
+            x + width - adjustment.page_size()
+        } else {
+            adjustment.value()
+        };
+        if target != adjustment.value() {
+            let scrolled = adjustment.clone();
+            crate::motion::tween(
+                &self.scrolled,
+                &self.glide,
+                adjustment.value(),
+                target,
+                move |value| scrolled.set_value(value),
+            );
         }
         self.pending_visible.set(None);
     }

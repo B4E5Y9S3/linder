@@ -49,7 +49,10 @@ impl PathBar {
             .css_classes(["linder-path-field"])
             .build();
         crate::a11y::label(&field, &tr("Location"));
-        let stack = gtk4::Stack::new();
+        let stack = gtk4::Stack::builder()
+            .transition_type(gtk4::StackTransitionType::Crossfade)
+            .transition_duration(crate::motion::DURATION_MS)
+            .build();
         stack.add_child(&root);
         stack.add_child(&field);
         Self {
