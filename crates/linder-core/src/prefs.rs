@@ -70,6 +70,7 @@ impl Default for Prefs {
             icon_theme: IconTheme::default(),
             terminal: None,
             restore_session: true,
+            animations: true,
             keys: Bindings::default(),
         }
     }
@@ -108,6 +109,8 @@ pub struct Prefs {
     pub terminal: Option<String>,
     /// Bring the tabs back at the next start (D-046).
     pub restore_session: bool,
+    /// Short fades and gliding columns (D-063). GTK's own setting can turn them off too.
+    pub animations: bool,
     pub keys: Bindings,
 }
 
@@ -275,6 +278,7 @@ fn read_appearance(value: &Value, prefs: &mut Prefs, issues: &mut Vec<Issue>) {
     for (key, value) in table {
         let path = format!("appearance.{key}");
         match (key.as_str(), value.as_str()) {
+            ("animations", _) => flag(value, &mut prefs.animations, path, issues),
             ("icon_theme", Some("bundled")) => prefs.icon_theme = IconTheme::Bundled,
             ("icon_theme", Some("system")) => prefs.icon_theme = IconTheme::System,
             ("icon_theme", _) => issues.push(Issue::new(
@@ -385,7 +389,8 @@ pub fn template() -> String {
         COLUMN_WIDTH_RANGE.end()
     ));
     text.push_str(
-        "[appearance]\n# icon_theme = \"bundled\"    # bundled (WhiteSur) or system\n\n\
+        "[appearance]\n# icon_theme = \"bundled\"    # bundled (WhiteSur) or system\n\
+         # animations = true           # fades and gliding columns\n\n\
          [terminal]\n# command = \"kitty\"          # used by Open in Terminal; arguments are allowed\n\n\
          [session]\n# restore = true            # bring the tabs back at the next start\n\n\
          [keys]\n# Each action takes a key or a list of keys, like \"<Ctrl>r\" or [\"F2\", \"<Ctrl>r\"].\n\
@@ -535,6 +540,20 @@ mod tests {
                 terminal: Some("kitty".into()),
                 ..Prefs::default()
             }
+        );
+    }
+
+    #[test]
+    fn animations_are_on_unless_switched_off() {
+        assert!(parse("", None).prefs.animations);
+        assert!(
+            !parse("[appearance]\nanimations = false\n", None)
+                .prefs
+                .animations
+        );
+        assert_eq!(
+            issues_of("[appearance]\nanimations = 2\n"),
+            ["appearance.animations"]
         );
     }
 }

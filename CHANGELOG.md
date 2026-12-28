@@ -5,6 +5,13 @@ Versioning: Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-27
+
+### Features
+
+- **core:** Add the `animations` setting
+- **app:** Short fades and gliding columns
+
 ## [0.5.0] - 2026-12-27
 
 ### Features

@@ -175,6 +175,7 @@ impl PreviewPane {
 
         let metadata = Metadata::from_entry(entry);
         inner.show_metadata(&metadata);
+        crate::motion::fade_in(self.widget());
 
         let Some(future) = inner.registry.load(entry, &inner.context) else {
             return;

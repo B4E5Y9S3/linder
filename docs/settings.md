@@ -14,6 +14,7 @@ leaves the settings in use as they are (at startup: the defaults).
 | `[view] show_hidden` | `true`, `false` | `false` |
 | `[view] column_width` | 160 to 600 | `240` |
 | `[appearance] icon_theme` | `"bundled"` (WhiteSur), `"system"` | `"bundled"` |
+| `[appearance] animations` | `true`, `false` (GTK's own animation setting turns them off too) | `true` |
 | `[session] restore` | `true`, `false` | `true` |
 | `[terminal] command` | a command, arguments allowed | none: `$LINDER_TERMINAL`, this, `$TERMINAL`, then a search of `PATH` |
 

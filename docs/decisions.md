@@ -304,3 +304,7 @@ regular files. Audio and video use `GtkVideo` (GStreamer) and PDF uses the `pdft
 ## D-062 · Drives and phones · Accepted · 2026-12-27
 The sidebar lists what GIO's volume monitor can mount, as other file managers do, and nothing is mounted unasked. Mounted phones are used
 through the folder `gvfs` gives them, so every feature works on them unchanged; only automatic image decoding is turned off there.
+
+## D-063 · Animations · Accepted · 2026-12-27
+All movement is 150 ms and lives in the app's `motion` module. `[appearance] animations = false` turns GTK's animation switch off for Linder.
+Opening and closing windows is left to the compositor.
