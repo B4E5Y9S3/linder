@@ -313,3 +313,8 @@ Opening and closing windows is left to the compositor.
 Operations note what they did as three kinds of change: appeared, went to the trash, moved (`linder_core::undo`). Reverting a change gives
 another of the three, so redo is the same code. Everything is checked before anything is touched. This replaces the unused
 `Operation::inverse` that was kept for it.
+
+## D-065 · Network servers · Accepted · 2026-12-29
+Servers are mounted through `gvfs` and used by the folder its FUSE bridge gives them, like phones, so every feature works on them unchanged.
+Passwords are never stored by Linder and are cut out of addresses before they are remembered. Folders behind `gvfs` are re-read after
+Linder's own operations, since many of them announce nothing.
