@@ -10,10 +10,11 @@ use gtk4::glib;
 use gtk4::prelude::*;
 use linder_core::backend::Backend;
 use linder_core::clipboard::ClipboardFiles;
+use linder_core::telemetry::next_op_id;
 use linder_core::transfer::{
     self, Failure, Item as TransferItem, Mode, Resolver, TransferProgress,
 };
-use linder_core::undo::{Changes, Journal, Record, UndoError};
+use linder_core::undo::{Changes, Journal, Record, Reverting, UndoError};
 use linder_core::{
     CoreError, Entry, Hooks, Jobs, Location, Operation, Outcome, Scheme, State, state, terminal,
 };
@@ -289,17 +290,38 @@ impl FileOps {
             return;
         };
         REVERTING.set(true);
+        // Listed like a copy; it shows itself only if it takes a while.
+        let id = next_op_id();
+        let state = Rc::new(RefCell::new(TransferProgress::default()));
+        let run = Reverting::new({
+            let state = state.clone();
+            move |progress| *state.borrow_mut() = progress.clone()
+        });
+        let verb = if redo { tr("Redo") } else { tr("Undo") };
+        let stopper = run.stopper();
+        self.0
+            .panel
+            .add(id, &format!("{verb} {}", record.label), state, move || {
+                stopper.stop();
+            });
         let ops = self.clone();
         glib::spawn_future_local(async move {
             let label = record.label.clone();
-            let reverted = record.revert(&*ops.0.backend).await;
+            let reverted = record.revert(&*ops.0.backend, &run).await;
             REVERTING.set(false);
+            ops.0.panel.done(id);
             match reverted {
-                Ok(back) => {
-                    for (from, to) in back.moves() {
-                        ops.follow_pins(from, to);
+                Ok(reverted) => {
+                    if let Some(back) = reverted.done {
+                        for (from, to) in back.moves() {
+                            ops.follow_pins(from, to);
+                        }
+                        JOURNAL.with_borrow_mut(|journal| journal.put_back(back, redo));
                     }
-                    JOURNAL.with_borrow_mut(|journal| journal.put_back(back, redo));
+                    // Stopped: the rest can still be taken back.
+                    if let Some(left) = reverted.left {
+                        JOURNAL.with_borrow_mut(|journal| journal.put_back(left, !redo));
+                    }
                 }
                 Err(error) => {
                     let title = if redo {
