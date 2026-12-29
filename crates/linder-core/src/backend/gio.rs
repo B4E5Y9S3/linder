@@ -985,12 +985,19 @@ mod tests {
     use super::*;
     use crate::testutil::{block_on, in_context};
 
+    /// Held by the tests that run on the process-wide main context, which only one thread can
+    /// use at a time.
+    static DEFAULT_CONTEXT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     /// The trash is served by the gvfs daemon, which schedules some of its work on the
     /// process-wide default main context, so this test (the only one that needs it) runs on that
     /// context instead of a private one. It needs gvfs and a session bus and skips itself
     /// when they are missing.
     #[test]
     fn the_trash_can_be_described_and_listed() {
+        let _turn = DEFAULT_CONTEXT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let ctx = ::gio::glib::MainContext::default();
         let backend = GioBackend::new();
         let trash = Location::trash();
@@ -1021,6 +1028,9 @@ mod tests {
     /// Needs gvfs and a session bus; skips itself otherwise.
     #[test]
     fn a_trashed_file_can_be_put_back_on_disk() {
+        let _turn = DEFAULT_CONTEXT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let ctx = ::gio::glib::MainContext::default();
         let backend = GioBackend::new();
         // Not under /tmp: GIO has no trash for internal mounts such as tmpfs.

@@ -89,6 +89,14 @@ pub type VolumeStream = LocalBoxStream<'static, Vec<Volume>>;
 /// The result of ejecting a volume.
 pub type EjectFuture = LocalBoxFuture<'static, Result<(), CoreError>>;
 
+/// How mounting asks for a passphrase or password.
+#[cfg(feature = "backend-gio")]
+pub type MountAsk = ::gio::MountOperation;
+
+/// Without the GIO backend there is nothing that could ask.
+#[cfg(not(feature = "backend-gio"))]
+pub type MountAsk = std::convert::Infallible;
+
 /// Mounted volumes.
 pub trait Volumes {
     /// Watches the list of mounted volumes. Watching begins when this is called.
@@ -96,7 +104,7 @@ pub trait Volumes {
 
     /// Mounts a volume that is not mounted and gives its folder. `ask` is how a passphrase or
     /// password is asked for; with `None`, a volume that needs one fails.
-    fn mount(&self, id: &str, ask: Option<::gio::MountOperation>) -> LocationFuture;
+    fn mount(&self, id: &str, ask: Option<MountAsk>) -> LocationFuture;
 
     /// Unmounts a volume, and ejects the device if it can be ejected.
     fn eject(&self, id: &str) -> EjectFuture;

@@ -23,10 +23,15 @@ pub(crate) fn in_context<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 
-/// Runs a future to completion on the thread-default glib main context (see [`in_context`]).
+/// Runs a future to completion on the thread-default glib main context (see [`in_context`]),
+/// or on a private one if the test made none: the process-wide context can only be used by one
+/// test thread at a time.
 #[cfg(feature = "backend-gio")]
 pub(crate) fn block_on<F: Future>(future: F) -> F::Output {
-    ::gio::glib::MainContext::ref_thread_default().block_on(future)
+    match ::gio::glib::MainContext::thread_default() {
+        Some(context) => context.block_on(future),
+        None => in_context(|| ::gio::glib::MainContext::ref_thread_default().block_on(future)),
+    }
 }
 
 /// Runs a future to completion (no GIO backend compiled in).
