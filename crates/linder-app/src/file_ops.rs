@@ -269,6 +269,7 @@ impl FileOps {
 
     /// Files what an operation did, so that it can be undone.
     fn remember(&self, operation: &Operation, changes: &Changes) {
+        self.refresh_unannounced();
         let Some(label) = undo_label(operation) else {
             return;
         };
@@ -278,6 +279,12 @@ impl FileOps {
                 JOURNAL.with_borrow_mut(|journal| journal.push(record));
             }
         });
+    }
+
+    fn refresh_unannounced(&self) {
+        if let Some(view) = self.view() {
+            view.refresh_unannounced();
+        }
     }
 
     /// Takes the last action back, or with `redo` does it again (D-064).
@@ -310,6 +317,7 @@ impl FileOps {
             let reverted = record.revert(&*ops.0.backend, &run).await;
             REVERTING.set(false);
             ops.0.panel.done(id);
+            ops.refresh_unannounced();
             match reverted {
                 Ok(reverted) => {
                     if let Some(back) = reverted.done {

@@ -84,15 +84,16 @@ pub fn open(
     let sidebar = Sidebar::new();
     sidebar.hide_trash();
     crate::window::load_sidebar_contents(&backend, &sidebar, &settings);
-    crate::window::wire_drives(&backend, &sidebar, window.upcast_ref(), {
-        let view = view.downgrade();
-        move |location| {
-            if let Some(view) = view.upgrade() {
-                view.go_to(Place::new(location));
-                view.focus_first();
+    let connect =
+        crate::window::wire_drives(&backend, &sidebar, window.upcast_ref(), &settings, false, {
+            let view = view.downgrade();
+            move |location| {
+                if let Some(view) = view.upgrade() {
+                    view.go_to(Place::new(location));
+                    view.focus_first();
+                }
             }
-        }
-    });
+        });
     let ops = FileOps::new(&backend, &window, &sidebar, &settings, &live);
     ops.set_view_source({
         let view = view.downgrade();
@@ -103,6 +104,7 @@ pub fn open(
     window.set_titlebar(Some(&header));
 
     let pathbar = PathBar::new();
+    pathbar.connect_server(connect);
     pathbar.set_location(view.place().current_dir());
     let paned = gtk4::Paned::builder()
         .start_child(sidebar.widget())

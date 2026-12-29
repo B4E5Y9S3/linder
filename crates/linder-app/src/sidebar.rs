@@ -2,7 +2,7 @@
 //! The sidebar: Favorites (standard folders and pinned folders) and Locations (the computer,
 //! mounted drives and the trash).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gtk4::gio;
@@ -39,6 +39,9 @@ struct Inner {
     on_open: RefCell<Option<OpenHandler>>,
     on_eject: RefCell<Option<EjectHandler>>,
     on_mount: RefCell<Option<EjectHandler>>,
+    on_server: RefCell<Option<Rc<dyn Fn()>>>,
+    /// Where the "Connect to Server…" row is.
+    server_row: Cell<i32>,
     /// The row of each drive, by name: a drive's id changes when it is mounted.
     drive_rows: RefCell<Vec<(String, gtk4::ListBoxRow)>>,
     /// Drives that have just appeared, to fade in.
@@ -77,6 +80,8 @@ impl Sidebar {
             on_open: RefCell::new(None),
             on_eject: RefCell::new(None),
             on_mount: RefCell::new(None),
+            on_server: RefCell::new(None),
+            server_row: Cell::new(-1),
             unmounted: RefCell::default(),
             drive_rows: RefCell::default(),
             fresh: RefCell::default(),
@@ -98,6 +103,12 @@ impl Sidebar {
             let handler = inner.on_open.borrow().clone();
             if let (Some(target), Some(handler)) = (target, handler) {
                 handler(target);
+            }
+            let server = inner.on_server.borrow().clone();
+            if row.index() == inner.server_row.get()
+                && let Some(server) = server
+            {
+                server();
             }
             let id = inner
                 .unmounted
@@ -141,6 +152,11 @@ impl Sidebar {
     /// Calls `f` with a volume's id when the user opens a drive that is not mounted.
     pub fn connect_mount(&self, f: impl Fn(String) + 'static) {
         *self.inner.on_mount.borrow_mut() = Some(Rc::new(f));
+    }
+
+    /// Calls `f` when the user asks to connect to a server.
+    pub fn connect_server(&self, f: impl Fn() + 'static) {
+        *self.inner.on_server.borrow_mut() = Some(Rc::new(f));
     }
 
     /// Sets the drives and devices.
@@ -298,6 +314,14 @@ impl Sidebar {
                 .borrow_mut()
                 .push((volume.name.clone(), row));
         }
+        let server = self.plain_row(
+            &gtk4::Image::from_icon_name("network-server-symbolic"),
+            &tr("Connect to Server…"),
+            None,
+        );
+        self.inner.list.append(&server);
+        inner.server_row.set(server.index());
+        targets.push(None);
         if !state.without_trash {
             self.add_row(
                 &mut targets,

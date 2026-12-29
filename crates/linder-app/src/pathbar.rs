@@ -9,6 +9,7 @@ use std::rc::Rc;
 use gtk4::prelude::*;
 use gtk4::{gdk, gio, glib};
 use linder_core::backend::Backend;
+use linder_core::server::{self, AddressError};
 use linder_core::{Location, Scheme, paths, typed_path};
 
 use crate::dnd;
@@ -16,6 +17,7 @@ use crate::i18n::tr;
 
 type NavigateHandler = Rc<dyn Fn(Location)>;
 type Go = Rc<dyn Fn(Location, Option<Location>)>;
+type Connect = Rc<dyn Fn(String)>;
 
 /// The path bar widget. Cloning gives another handle to the same bar.
 #[derive(Clone)]
@@ -25,6 +27,7 @@ pub struct PathBar {
     field: gtk4::Entry,
     current: Rc<RefCell<Option<Location>>>,
     editing: Rc<Cell<bool>>,
+    on_server: Rc<RefCell<Option<Connect>>>,
     root: gtk4::ScrolledWindow,
     row: gtk4::Box,
     on_navigate: Rc<RefCell<Option<NavigateHandler>>>,
@@ -60,6 +63,7 @@ impl PathBar {
             field,
             current: Rc::default(),
             editing: Rc::default(),
+            on_server: Rc::default(),
             root,
             row,
             on_navigate: Rc::new(RefCell::new(None)),
@@ -105,6 +109,20 @@ impl PathBar {
         self.field.connect_activate({
             let (bar, done) = (self.clone(), done.clone());
             move |field| {
+                let server = bar.on_server.borrow().clone();
+                match (server::parse_address(&field.text()), server) {
+                    (Ok(address), Some(connect)) => {
+                        bar.stop();
+                        connect(address);
+                        done();
+                        return;
+                    }
+                    (Err(AddressError::NeedsShare), _) => {
+                        field.add_css_class("error");
+                        return;
+                    }
+                    _ => {}
+                }
                 let Some(path) = bar.resolve(&field.text()) else {
                     field.add_css_class("error");
                     return;
@@ -160,6 +178,11 @@ impl PathBar {
             move |_| bar.stop()
         });
         self.field.add_controller(focus);
+    }
+
+    /// Calls `f` with a server address typed into the bar.
+    pub fn connect_server(&self, f: Rc<dyn Fn(String)>) {
+        *self.on_server.borrow_mut() = Some(f);
     }
 
     /// Turns the bar into a text field holding the current path, selected.
