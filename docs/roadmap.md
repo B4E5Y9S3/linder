@@ -26,8 +26,9 @@ mutation starts only after the read-only half is solid.
 | 0.4.0 | Quick Look | done (verified by owner) | [steps/0.4.0-quick-look.md](steps/0.4.0-quick-look.md) |
 | 0.5.0 | Drives, phones (MTP) and mounting | done (verified by owner: partitions, Android) | [steps/0.5.0-drives-and-devices.md](steps/0.5.0-drives-and-devices.md) |
 | 0.6.0 | Animations | done | [steps/0.6.0-animations.md](steps/0.6.0-animations.md) |
-| 0.7.0 | Undo and redo | built, awaiting owner verification | [steps/0.7.0-undo.md](steps/0.7.0-undo.md) |
-| 0.8.0 | Connect to network servers (SMB, SFTP) | after undo, not started | |
+| 0.7.0 | Undo and redo | done | [steps/0.7.0-undo.md](steps/0.7.0-undo.md) |
+| 0.7.1 | Progress and Cancel for undo between drives | built, awaiting owner verification | [steps/0.7.0-undo.md](steps/0.7.0-undo.md) |
+| 0.8.0 | Connect to network servers (SMB, SFTP) | next; questions open | |
 
 ## After 0.1.0 (not scheduled)
 Quick Look, more preview providers (text, PDF,
