@@ -145,6 +145,11 @@ impl Listing {
     }
 
     /// Number of visible entries.
+    /// Whether this and `other` are the same list, not merely equal ones.
+    pub fn same_as(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+
     pub fn len(&self) -> usize {
         self.0.borrow().visible.len()
     }

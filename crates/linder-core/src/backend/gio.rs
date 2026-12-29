@@ -403,6 +403,27 @@ impl Volumes for GioBackend {
         .boxed_local()
     }
 
+    fn connect(&self, address: &str, ask: Option<::gio::MountOperation>) -> LocationFuture {
+        let file = File::for_uri(address);
+        async move {
+            let mounted = file
+                .mount_enclosing_volume_future(::gio::MountMountFlags::NONE, ask.as_ref())
+                .await;
+            if let Err(error) = mounted {
+                match error.kind::<IOErrorEnum>() {
+                    Some(IOErrorEnum::AlreadyMounted) => {}
+                    Some(IOErrorEnum::FailedHandled) => return Err(CoreError::Cancelled),
+                    _ => return Err(change_failed("connect", &error)),
+                }
+            }
+            // As with phones, the folder comes from the gvfs FUSE bridge.
+            file.path()
+                .map(Location::local)
+                .ok_or(CoreError::Unsupported)
+        }
+        .boxed_local()
+    }
+
     fn eject(&self, id: &str) -> EjectFuture {
         let id = id.to_owned();
         async move {

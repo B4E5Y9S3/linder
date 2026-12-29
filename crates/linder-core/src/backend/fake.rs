@@ -373,6 +373,12 @@ impl Volumes for FakeBackend {
         async move { mounted }.boxed_local()
     }
 
+    fn connect(&self, address: &str, _ask: Option<MountAsk>) -> LocationFuture {
+        let name = address.split_once("://").map_or(address, |(_, rest)| rest);
+        let at = Location::local(format!("/net/{}", name.replace('/', "-")));
+        async move { Ok(at) }.boxed_local()
+    }
+
     fn eject(&self, id: &str) -> EjectFuture {
         let known = self.state.borrow().volumes.iter().any(|v| v.id == id);
         if known {

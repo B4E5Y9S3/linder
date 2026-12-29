@@ -106,6 +106,9 @@ pub trait Volumes {
     /// password is asked for; with `None`, a volume that needs one fails.
     fn mount(&self, id: &str, ask: Option<MountAsk>) -> LocationFuture;
 
+    /// Connects to a server (`sftp://host/path`) and gives the folder it appears as.
+    fn connect(&self, address: &str, ask: Option<MountAsk>) -> LocationFuture;
+
     /// Unmounts a volume, and ejects the device if it can be ejected.
     fn eject(&self, id: &str) -> EjectFuture;
 }
