@@ -5,6 +5,12 @@ Versioning: Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-29
+
+### Features
+
+- **app:** Undo and redo between drives show progress and can be cancelled
+
 ## [0.7.0] - 2026-12-28
 
 ### Features
