@@ -17,6 +17,7 @@ use gtk4::{gdk, glib};
 use linder_core::backend::{Backend, WatchEvent};
 use linder_core::dnd::{Deeper, deeper_columns};
 use linder_core::listing::EntryFilter;
+use linder_core::preview;
 use linder_core::session::TabSnapshot;
 use linder_core::transfer::Mode;
 use linder_core::{
@@ -223,6 +224,55 @@ impl ColumnsView {
     /// The selected entries of the column that has, or last had, the focus.
     pub fn selection(&self) -> Vec<Entry> {
         self.inner.selected_all(self.inner.active.get())
+    }
+
+    /// Reads servers' and phones' folders again. Many cannot say when they change, so this
+    /// follows each of Linder's own operations.
+    pub fn refresh_unannounced(&self) {
+        let place = self.place();
+        let slots: Vec<(usize, Location, Listing)> = place
+            .dirs()
+            .zip(self.inner.slots.borrow().iter())
+            .enumerate()
+            .filter(|(_, (dir, _))| dir.local_path().is_some_and(preview::is_behind_gvfs))
+            .map(|(index, (dir, slot))| (index, dir.clone(), slot.listing.clone()))
+            .collect();
+        for (index, dir, listing) in slots {
+            let (inner, backend) = (Rc::downgrade(&self.inner), self.inner.backend.clone());
+            glib::spawn_future_local(async move {
+                let mut batches = backend.list(&dir);
+                let mut found = Vec::new();
+                while let Some(batch) = batches.next().await {
+                    match batch {
+                        Ok(batch) => found.extend(batch),
+                        // Better what was there than a half of what is.
+                        Err(_) => return,
+                    }
+                }
+                let present: std::collections::HashSet<Location> =
+                    found.iter().map(|e| e.location.clone()).collect();
+                let mut changes = Vec::new();
+                for old in listing.snapshot() {
+                    if !present.contains(&old.location) {
+                        changes.extend(listing.remove(&old.location));
+                    }
+                }
+                for entry in found {
+                    changes.extend(listing.upsert(entry));
+                }
+                if let Some(inner) = inner.upgrade() {
+                    // The column may have been replaced meanwhile.
+                    let same = inner
+                        .slots
+                        .borrow()
+                        .get(index)
+                        .is_some_and(|s| s.listing.same_as(&listing));
+                    if same && !changes.is_empty() {
+                        inner.apply_listing_changes(index, changes);
+                    }
+                }
+            });
+        }
     }
 
     /// Selects the entry `delta` rows from the selected one in the active column.

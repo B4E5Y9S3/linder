@@ -10,6 +10,7 @@ use std::rc::Rc;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use futures::{FutureExt, StreamExt, stream};
 
+use super::MountAsk;
 use super::{
     AppChoice, Apps, ByteProgress, EjectFuture, EntryBatchStream, Lister, LocationFuture, Mutator,
     Progress, StatFuture, UnitFuture, Volume, VolumeStream, Volumes, WatchEvent, WatchStream,
@@ -367,9 +368,15 @@ impl Volumes for FakeBackend {
         receiver.boxed_local()
     }
 
-    fn mount(&self, id: &str, _ask: Option<::gio::MountOperation>) -> LocationFuture {
+    fn mount(&self, id: &str, _ask: Option<MountAsk>) -> LocationFuture {
         let mounted = self.mount_volume(id);
         async move { mounted }.boxed_local()
+    }
+
+    fn connect(&self, address: &str, _ask: Option<MountAsk>) -> LocationFuture {
+        let name = address.split_once("://").map_or(address, |(_, rest)| rest);
+        let at = Location::local(format!("/net/{}", name.replace('/', "-")));
+        async move { Ok(at) }.boxed_local()
     }
 
     fn eject(&self, id: &str) -> EjectFuture {

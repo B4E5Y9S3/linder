@@ -5,6 +5,17 @@ Versioning: Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-29
+
+### Features
+
+- **core:** Recognise server addresses and connect to them
+- **app:** Connect to SMB, SFTP, FTP, WebDAV and NFS servers from the sidebar or the path bar
+
+### Bug Fixes
+
+- **core:** Build without the GIO backend again, and stop tests from colliding on the main context
+
 ## [0.7.1] - 2026-12-29
 
 ### Features

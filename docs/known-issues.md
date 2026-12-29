@@ -19,7 +19,8 @@ reasoning can be read in [`steps/`](steps/). Nothing here loses or damages files
 | A crash loses the session (tabs are saved when a window closes). With several windows, the last one closed decides what comes back. | By design (D-046). | Close windows normally. | 0.0.9 |
 | English only. | No translations exist yet, though every string is marked for translation. | None. | 0.0.1 |
 | A second `linder` always opens a new window in the running one, never a tab. | Chosen for tiling window managers (D-047). | Use Open in New Tab or Ctrl+T. | 0.1.0 |
-| Network servers cannot be connected to from Linder. | Planned for 0.8.0. | Mount them with your desktop's tools. | 0.5.0 |
+| Changes others make on a server do not appear by themselves. | Many protocols cannot announce them. | Open the folder again. | 0.8.0 |
+| A server folder shows as `ftp:host=…` or similar, and a pinned one only opens while connected. | It is reached through the gvfs folder. | Connect first. | 0.8.0 |
 | Quick Look does not draw SVG, TIFF or HEIC, shows only the first frame of a GIF, the first 20 pages of a PDF and the first 256 KB of a text. | Kept small. | Open the file. | 0.4.0 |
 | Several files asked for by "Show in folder" from one folder: only the first is selected. | One selection per tab. | None. | 0.1.4 |
 | The file picker does not show extra options a program adds, and a MIME type filter does not include subtypes. | Not built. | None. | 0.2.0 |

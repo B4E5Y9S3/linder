@@ -27,6 +27,8 @@ pub struct State {
     pub window: Option<WindowState>,
     /// The tabs of the last window that was closed (D-046).
     pub session: Option<SessionState>,
+    /// Server addresses connected to, the latest first; never with a password.
+    pub recent_servers: Vec<String>,
 }
 
 /// Most tabs a saved session keeps.

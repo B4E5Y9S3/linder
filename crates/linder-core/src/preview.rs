@@ -336,19 +336,29 @@ fn skip_for(error: image::ImageError) -> PreviewSkip {
 pub fn is_previewable_location(location: &Location) -> bool {
     location
         .local_path()
-        .is_some_and(|path| !is_on_slow_device(path))
+        .is_some_and(|path| !is_behind_gvfs(path))
 }
 
-/// Whether `path` is on a phone or camera reached through gvfs, where reading files just to
-/// draw them would take long.
-fn is_on_slow_device(path: &Path) -> bool {
+/// Whether `path` is on a phone, camera or server reached through gvfs, where reading files
+/// just to draw them would take long and changes are not reliably announced.
+pub fn is_behind_gvfs(path: &Path) -> bool {
     let mut after_gvfs = false;
     path.components().any(|part| {
         let part = part.as_os_str().to_string_lossy();
         let device = after_gvfs
-            && ["mtp:", "gphoto2:", "afc:"]
-                .iter()
-                .any(|kind| part.starts_with(kind));
+            && [
+                "mtp:",
+                "gphoto2:",
+                "afc:",
+                "smb-share:",
+                "sftp:",
+                "ftp:",
+                "ftps:",
+                "dav:",
+                "nfs:",
+            ]
+            .iter()
+            .any(|kind| part.starts_with(kind));
         after_gvfs = part == "gvfs";
         device
     })
@@ -365,7 +375,11 @@ mod tests {
         for (path, decode) in [
             ("/run/user/1000/gvfs/mtp:host=Phone/DCIM/a.jpg", false),
             ("/run/user/1000/gvfs/gphoto2:host=Cam/a.jpg", false),
-            ("/run/user/1000/gvfs/sftp:host=x/a.jpg", true),
+            ("/run/user/1000/gvfs/sftp:host=x/a.jpg", false),
+            (
+                "/run/user/1000/gvfs/smb-share:server=n,share=s/a.jpg",
+                false,
+            ),
             ("/home/u/mtp:notes/a.jpg", true),
         ] {
             assert_eq!(is_previewable_location(&Location::local(path)), decode);

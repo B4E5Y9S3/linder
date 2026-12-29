@@ -19,6 +19,7 @@ Native GTK4 + Rust. Wayland-first. Finder for macOS, Linder for Linux.
 - **Drag and drop** to folders, columns, the sidebar, the path bar and tabs, and to and from other programs: moves on
   one drive, copies across (Ctrl copies, Shift moves).
 - **Keyboard first**: every feature has a key; the keys are configurable.
+- **Network servers** (SMB, SFTP, FTP, WebDAV, NFS): "Connect to Server…" in the sidebar, or type the address into the path bar.
 - **Undo and redo** (Ctrl+Z, Ctrl+Shift+Z) for moving, copying, renaming, new folders, duplicates and the Trash.
 - **Drives and phones**: click to mount (with a passphrase prompt for encrypted ones), eject from the sidebar.
 - Sidebar with pinned folders, places and drives, Trash with Put Back, Open With, Open in Terminal.
@@ -45,6 +46,12 @@ Optional, for phones, cameras and iPhones (log in again after installing):
 
 ```
 sudo pacman -S --needed --asdeps gvfs-mtp gvfs-gphoto2 gvfs-afc fuse3
+```
+
+For Windows shares and NFS servers:
+
+```
+sudo pacman -S --needed --asdeps gvfs-smb gvfs-nfs fuse3
 ```
 
 Internal disks ask for your password through a polkit agent; on Hyprland, install and start one (for example `hyprpolkitagent`).
