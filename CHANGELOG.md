@@ -5,6 +5,13 @@ Versioning: Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-30
+
+### Features
+
+- **core:** Search folders for names, and give servers and phones readable names
+- **app:** Search with Ctrl+F, with a type filter, Quick Look and Show in Folder; also in the file picker
+
 ## [0.8.0] - 2026-12-29
 
 ### Features
