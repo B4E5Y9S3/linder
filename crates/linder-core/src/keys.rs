@@ -40,11 +40,13 @@ pub enum Action {
     Undo,
     /// Do what was undone again.
     Redo,
+    /// Look for files by name.
+    Search,
 }
 
 impl Action {
     /// Every action, in the order conflicts are reported.
-    pub const ALL: [Action; 33] = [
+    pub const ALL: [Action; 34] = [
         Action::ColumnNext,
         Action::ColumnPrevious,
         Action::Back,
@@ -78,6 +80,7 @@ impl Action {
         Action::QuickLook,
         Action::Undo,
         Action::Redo,
+        Action::Search,
     ];
 
     /// The name used in `settings.toml`.
@@ -107,6 +110,7 @@ impl Action {
             Self::QuickLook => "quick_look",
             Self::Undo => "undo",
             Self::Redo => "redo",
+            Self::Search => "search",
             Self::GoToTab(n) => {
                 const NAMES: [&str; 9] = [
                     "tab_1", "tab_2", "tab_3", "tab_4", "tab_5", "tab_6", "tab_7", "tab_8", "tab_9",
@@ -129,6 +133,7 @@ impl Action {
                 | Self::EditLocation
                 | Self::Undo
                 | Self::Redo
+                | Self::Search
         )
     }
 
@@ -163,6 +168,7 @@ impl Action {
             Self::QuickLook => &["space"],
             Self::Undo => &["<Ctrl>z"],
             Self::Redo => &["<Ctrl><Shift>z"],
+            Self::Search => &["<Ctrl>f"],
             Self::GoToTab(n) => {
                 const KEYS: [&str; 9] = [
                     "<Alt>1", "<Alt>2", "<Alt>3", "<Alt>4", "<Alt>5", "<Alt>6", "<Alt>7", "<Alt>8",

@@ -1062,7 +1062,7 @@ fn wire_editor(row: &gtk4::Box, item: &gtk4::ListItem, edit: &EditState) {
 /// Themed icon names for an entry, most specific first: a folder, a warning for a broken link,
 /// or the icon of the file's content type (the bundled theme has one for the common types and
 /// falls back to a generic document).
-fn icon_names(entry: &Entry) -> Vec<String> {
+pub(crate) fn icon_names(entry: &Entry) -> Vec<String> {
     match &entry.kind {
         EntryKind::Dir => vec!["folder".to_owned()],
         EntryKind::Symlink(link) if link.broken => vec!["dialog-warning".to_owned()],

@@ -19,6 +19,7 @@ use crate::i18n::tr;
 use crate::live_prefs::LivePrefs;
 use crate::menu;
 use crate::pathbar::PathBar;
+use crate::search_panel::{self, SearchPanel};
 use crate::sidebar::Sidebar;
 
 /// What to ask the user for.
@@ -101,14 +102,58 @@ pub fn open(
     });
     let header = gtk4::HeaderBar::new();
     header.pack_end(ops.jobs_button());
+    let search_button = gtk4::Button::from_icon_name("system-search-symbolic");
+    crate::a11y::label(&search_button, &tr("Search"));
+    header.pack_end(&search_button);
     window.set_titlebar(Some(&header));
 
     let pathbar = PathBar::new();
     pathbar.connect_server(connect);
     pathbar.set_location(view.place().current_dir());
+    // The columns, or the search page in their place. Nothing can be opened or changed from
+    // the results here: they are a way to get to a file, which Open then chooses.
+    let pages = gtk4::Stack::new();
+    pages.add_child(view.widget());
+    let search = {
+        let close: Rc<dyn Fn()> = {
+            let (pages, view) = (pages.downgrade(), view.downgrade());
+            Rc::new(move || {
+                if let (Some(pages), Some(view)) = (pages.upgrade(), view.upgrade()) {
+                    pages.set_visible_child(view.widget());
+                    view.focus_active();
+                }
+            })
+        };
+        let host = search_panel::Host {
+            act: None,
+            reveal: Rc::new({
+                let (close, view) = (close.clone(), view.downgrade());
+                move |entry: Entry| {
+                    close();
+                    if let Some(view) = view.upgrade()
+                        && let Some(dir) = entry.location.parent()
+                    {
+                        crate::window::show_typed(&view, dir, Some(entry.location));
+                    }
+                }
+            }),
+            close,
+        };
+        SearchPanel::new(backend.clone(), live.clone(), host)
+    };
+    pages.add_child(search.widget());
+    let open_search: Rc<dyn Fn()> = {
+        let (search, pages, view) = (search.clone(), pages.downgrade(), view.downgrade());
+        Rc::new(move || {
+            if let (Some(pages), Some(view)) = (pages.upgrade(), view.upgrade()) {
+                pages.set_visible_child(search.widget());
+                search.open(view.place().current_dir().clone());
+            }
+        })
+    };
     let paned = gtk4::Paned::builder()
         .start_child(sidebar.widget())
-        .end_child(view.widget())
+        .end_child(&pages)
         .resize_start_child(false)
         .shrink_start_child(false)
         .vexpand(true)
@@ -187,6 +232,10 @@ pub fn open(
     apply_filter(u32::try_from(request.filter).unwrap_or(0));
     filters.connect_selected_notify(move |f| apply_filter(f.selected()));
 
+    search_button.connect_clicked({
+        let open_search = open_search.clone();
+        move |_| open_search()
+    });
     let done = Rc::new(Cell::new(Some(
         Box::new(done) as Box<dyn FnOnce(Option<Answer>)>
     )));
@@ -256,8 +305,13 @@ pub fn open(
     let keys = gtk4::EventControllerKey::new();
     keys.connect_key_pressed({
         let (finish, pathbar, live) = (finish.clone(), pathbar.clone(), live.clone());
+        let open_search = open_search.clone();
         move |_, key, _, state| {
             let accel = crate::keymap::accel_of(key, state);
+            if live.get().keys.action_for(&accel) == Some(KeyAction::Search) {
+                open_search();
+                return glib::Propagation::Stop;
+            }
             if live.get().keys.action_for(&accel) == Some(KeyAction::EditLocation) {
                 pathbar.edit();
                 return glib::Propagation::Stop;
@@ -287,7 +341,7 @@ pub fn open(
             // No "Open" button: in a dialog that would read as choosing the file.
             Action::QuickLook => {
                 if let (Some(window), Some(view)) = (window.upgrade(), view.upgrade()) {
-                    crate::quick_look::show(&window, &view, None);
+                    crate::quick_look::show(&window, Rc::new(view), None);
                 }
             }
             Action::Open(entries) => {

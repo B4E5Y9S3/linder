@@ -22,6 +22,29 @@ const TEXT_BYTES: usize = 256 * 1024;
 /// How many pages of a PDF are drawn.
 const PDF_PAGES: u32 = 20;
 
+/// A list of files that Quick Look can be opened on and move through.
+pub trait Browsed {
+    fn selection(&self) -> Vec<Entry>;
+    /// Selects the entry `delta` places from the selected one.
+    fn step(&self, delta: i32);
+    /// Gives the focus back to the list.
+    fn focus_active(&self);
+}
+
+impl Browsed for ColumnsView {
+    fn selection(&self) -> Vec<Entry> {
+        self.selection()
+    }
+
+    fn step(&self, delta: i32) {
+        self.step(delta);
+    }
+
+    fn focus_active(&self) {
+        self.focus_active();
+    }
+}
+
 /// What an "Open" button does with the shown file.
 pub type OpenWith = Rc<dyn Fn(Vec<Entry>)>;
 
@@ -37,7 +60,7 @@ struct Look {
 }
 
 /// Opens Quick Look on what is selected in `columns`. `open` adds an "Open" button.
-pub fn show(parent: &gtk4::Window, columns: &ColumnsView, open: Option<OpenWith>) {
+pub fn show(parent: &gtk4::Window, columns: Rc<dyn Browsed>, open: Option<OpenWith>) {
     let selected = columns.selection();
     if selected.is_empty() {
         return;
@@ -84,7 +107,7 @@ pub fn show(parent: &gtk4::Window, columns: &ColumnsView, open: Option<OpenWith>
     let keys = gtk4::EventControllerKey::new();
     keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
     keys.connect_key_pressed({
-        let (look, columns) = (look.clone(), columns.downgrade());
+        let (look, columns) = (look.clone(), columns.clone());
         move |_, key, _, _| {
             let delta = match key {
                 gdk::Key::Escape | gdk::Key::space => {
@@ -100,7 +123,7 @@ pub fn show(parent: &gtk4::Window, columns: &ColumnsView, open: Option<OpenWith>
                 let at = i32::try_from(look.at.get()).unwrap_or(0);
                 look.at.set((at + delta).rem_euclid(count) as usize);
                 look.show(look.picked[look.at.get()].clone());
-            } else if let Some(columns) = columns.upgrade() {
+            } else {
                 columns.step(delta);
                 if let Some(entry) = columns.selection().into_iter().next() {
                     look.show(entry);
@@ -111,14 +134,12 @@ pub fn show(parent: &gtk4::Window, columns: &ColumnsView, open: Option<OpenWith>
     });
     window.add_controller(keys);
     window.connect_close_request({
-        let (look, columns) = (look.clone(), columns.downgrade());
+        let (look, columns) = (look.clone(), columns.clone());
         move |_| {
             // Stops whatever is playing.
             look.turn.set(look.turn.get() + 1);
             look.clear();
-            if let Some(columns) = columns.upgrade() {
-                columns.focus_active();
-            }
+            columns.focus_active();
             glib::Propagation::Proceed
         }
     });

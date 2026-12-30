@@ -318,3 +318,7 @@ another of the three, so redo is the same code. Everything is checked before any
 Servers are mounted through `gvfs` and used by the folder its FUSE bridge gives them, like phones, so every feature works on them unchanged.
 Passwords are never stored by Linder and are cut out of addresses before they are remembered. Folders behind `gvfs` are re-read after
 Linder's own operations, since many of them announce nothing.
+
+## D-066 · Search · Accepted · 2026-12-30
+A walk of the folders, breadth first, with no index (`linder_core::search`). Links to folders are not followed, and mounts below the start
+that are other drives, servers or the system's own trees are left out. Results take the columns' place and use the same actions.
