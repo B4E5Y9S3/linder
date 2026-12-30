@@ -98,10 +98,37 @@ impl Location {
     /// A human-readable name for the last component. Invalid UTF-8 is replaced lossily;
     /// a root is shown as `/`.
     pub fn display_name(&self) -> String {
+        if let Some(name) = self.server_or_device_name() {
+            return name;
+        }
         match self.path.file_name() {
             Some(name) => name.to_string_lossy().into_owned(),
             None => self.path.to_string_lossy().into_owned(),
         }
+    }
+
+    /// A readable name for the folder where `gvfs` shows a server or a phone, which is called
+    /// something like `sftp:host=nas,user=me`.
+    pub fn server_or_device_name(&self) -> Option<String> {
+        if self.path.parent()?.file_name()? != "gvfs" {
+            return None;
+        }
+        let (kind, rest) = self.path.file_name()?.to_str()?.split_once(':')?;
+        let value = |key: &str| {
+            rest.split(',')
+                .filter_map(|pair| pair.split_once('='))
+                .find(|(k, _)| *k == key)
+                .map(|(_, v)| v.replace("%20", " "))
+        };
+        let host = value("host").or_else(|| value("server"))?;
+        if matches!(kind, "mtp" | "gphoto2" | "afc") {
+            return Some(host.replace('_', " "));
+        }
+        Some(match (value("share"), value("user")) {
+            (Some(share), _) => format!("{share} on {host}"),
+            (None, Some(user)) => format!("{user} on {host}"),
+            (None, None) => host,
+        })
     }
 }
 
@@ -150,5 +177,19 @@ mod tests {
     fn names_with_newlines_are_kept_verbatim() {
         let loc = Location::local("/tmp").child(OsStr::new("a\nb"));
         assert_eq!(loc.file_name(), Some(OsStr::new("a\nb")));
+    }
+
+    #[test]
+    fn servers_and_phones_have_readable_names() {
+        for (folder, name) in [
+            ("ftp:host=127.0.0.1,port=2121,user=me", "me on 127.0.0.1"),
+            ("smb-share:server=nas,share=photos", "photos on nas"),
+            ("sftp:host=box", "box"),
+            ("mtp:host=Google_Pixel_7", "Google Pixel 7"),
+        ] {
+            let at = Location::local(format!("/run/user/1000/gvfs/{folder}"));
+            assert_eq!(at.display_name(), name);
+        }
+        assert_eq!(Location::local("/home/a:host=b").display_name(), "a:host=b");
     }
 }

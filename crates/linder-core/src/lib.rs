@@ -25,6 +25,7 @@ pub mod pool;
 pub mod prefs;
 pub mod preview;
 pub mod quicklook;
+pub mod search;
 pub mod server;
 pub mod session;
 pub mod state;
