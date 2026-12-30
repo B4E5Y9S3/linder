@@ -44,6 +44,7 @@ knows nothing about GIO's file/I-O side (it only uses GTK's own list-model types
 | `typed_path` | What a path typed into the path bar means, and Tab completion (D-058). |
 | `undo` | What operations did, and taking it back and doing it again (D-064). |
 | `server` | Network addresses and the recently used ones (D-065). |
+| `search` | Walking folders for names that match (D-066). |
 | `open` | Which application gets which of several files (D-059). |
 | `quicklook` | How Quick Look shows a file, and reading the start of a text file (D-061). |
 | `tabs` | Which tab goes where: the index rules behind opening, closing and switching tabs. |
@@ -107,5 +108,5 @@ system icon theme (setting arrives in 0.0.7).
 
 ## Out of scope for 0.1.0
 
-(Drag-and-drop and Quick Look have since been built.) Spotlight-like search, tags,
+(Drag-and-drop and Quick Look have since been built.) Spotlight-like search (name search has since been built), tags,
 Flatpak/AUR packaging.

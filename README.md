@@ -20,6 +20,7 @@ Native GTK4 + Rust. Wayland-first. Finder for macOS, Linder for Linux.
   one drive, copies across (Ctrl copies, Shift moves).
 - **Keyboard first**: every feature has a key; the keys are configurable.
 - **Network servers** (SMB, SFTP, FTP, WebDAV, NFS): "Connect to Server…" in the sidebar, or type the address into the path bar.
+- **Search** (Ctrl+F) by name below the current folder, with a type filter.
 - **Undo and redo** (Ctrl+Z, Ctrl+Shift+Z) for moving, copying, renaming, new folders, duplicates and the Trash.
 - **Drives and phones**: click to mount (with a passphrase prompt for encrypted ones), eject from the sidebar.
 - Sidebar with pinned folders, places and drives, Trash with Put Back, Open With, Open in Terminal.

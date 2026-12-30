@@ -16,6 +16,7 @@ Finder-inspired, adapted to Linux (D-015, D-025). Every action here except the l
 | Ctrl+Tab, Ctrl+PageDown / Ctrl+Shift+Tab, Ctrl+PageUp | Next / previous tab |
 | Alt+1 to Alt+9 | Go to tab 1 to 9 |
 | F6 | Move focus between the sidebar and the columns |
+| Ctrl+F | Search by name below the current folder; Esc returns |
 | Ctrl+Z / Ctrl+Shift+Z | Undo / redo the last file operation |
 | Space | Quick Look; arrows move to the next file, Space or Esc closes |
 | Ctrl+L, or a click on empty space in the path bar | Type a path; Tab completes, Enter goes, Esc leaves |

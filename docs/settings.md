@@ -55,6 +55,7 @@ applied: the bindings in use stay, and the banner says why.
 | `quick_look` | `space` |
 | `undo` | `<Ctrl>z` |
 | `redo` | `<Ctrl><Shift>z` |
+| `search` | `<Ctrl>f` |
 
 Up, Down, type-ahead and the keys of the selection (Shift+arrows, Ctrl+A) belong to the list and are not configurable.
 
