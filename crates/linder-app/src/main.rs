@@ -27,6 +27,7 @@ mod picker_window;
 mod pool;
 mod preview_pane;
 mod quick_look;
+mod search_panel;
 mod server_dialog;
 mod sidebar;
 mod style;

@@ -7,6 +7,7 @@ use std::rc::Rc;
 use futures::StreamExt;
 use gtk4::glib;
 use gtk4::prelude::*;
+use linder_core::Entry;
 use linder_core::backend::Backend;
 use linder_core::error::CoreError;
 use linder_core::launch::LaunchTab;
@@ -21,6 +22,7 @@ use crate::file_ops::FileOps;
 use crate::i18n::tr;
 use crate::live_prefs::LivePrefs;
 use crate::pathbar::{self, PathBar};
+use crate::search_panel::{self, SearchPanel};
 use crate::sidebar::Sidebar;
 use crate::tabs::{Tabs, WeakTabs};
 use crate::view_menu;
@@ -134,10 +136,13 @@ pub fn present(
     crate::a11y::label(&add_tab, &tr("New Tab"));
     tabs.set_add_button(&add_tab);
 
+    // The columns, or the search page in their place.
+    let pages = gtk4::Stack::new();
+    pages.add_child(tabs.widget());
     let paned = gtk4::Paned::builder()
         .orientation(gtk4::Orientation::Horizontal)
         .start_child(sidebar.widget())
-        .end_child(tabs.widget())
+        .end_child(&pages)
         .position(SIDEBAR_WIDTH)
         .resize_start_child(false)
         .shrink_start_child(false)
@@ -234,6 +239,77 @@ pub fn present(
     });
     sidebar.connect_drop(dropper.clone());
     pathbar.connect_drop(dropper.clone());
+    let search = {
+        let close: Rc<dyn Fn()> = {
+            let (pages, tabs) = (pages.downgrade(), tabs.downgrade());
+            Rc::new(move || {
+                let (Some(pages), Some(tabs)) = (pages.upgrade(), tabs.upgrade()) else {
+                    return;
+                };
+                pages.set_visible_child(tabs.widget());
+                if let Some(view) = tabs.active_view() {
+                    view.focus_active();
+                }
+            })
+        };
+        let host = search_panel::Host {
+            act: Some(Rc::new({
+                let ops = ops.clone();
+                move |action| ops.handle(action)
+            })),
+            reveal: Rc::new({
+                let (close, tabs) = (close.clone(), tabs.downgrade());
+                move |entry: Entry| {
+                    close();
+                    if let Some(view) = tabs.upgrade().and_then(|t| t.active_view())
+                        && let Some(dir) = entry.location.parent()
+                    {
+                        show_typed(&view, dir, Some(entry.location));
+                    }
+                }
+            }),
+            close,
+        };
+        SearchPanel::new(backend.clone(), live.clone(), host)
+    };
+    pages.add_child(search.widget());
+    ops.connect_after({
+        let search = search.clone();
+        move || search.prune()
+    });
+    let open_search: Rc<dyn Fn()> = {
+        let (search, pages, tabs) = (search.clone(), pages.downgrade(), tabs.downgrade());
+        Rc::new(move || {
+            let (Some(pages), Some(view)) = (
+                pages.upgrade(),
+                tabs.upgrade().and_then(|t| t.active_view()),
+            ) else {
+                return;
+            };
+            pages.set_visible_child(search.widget());
+            search.open(view.place().current_dir().clone());
+        })
+    };
+    // Going somewhere else, by sidebar, path bar or tab, leaves the search.
+    let leave_search: Rc<dyn Fn()> = {
+        let (search, pages, tabs) = (search.clone(), pages.downgrade(), tabs.downgrade());
+        Rc::new(move || {
+            if let (Some(pages), Some(tabs)) = (pages.upgrade(), tabs.upgrade())
+                && pages.visible_child().as_ref() == Some(search.widget().upcast_ref())
+            {
+                search.stop();
+                pages.set_visible_child(tabs.widget());
+            }
+        })
+    };
+    let search_button = gtk4::Button::from_icon_name("system-search-symbolic");
+    search_button.set_tooltip_text(Some(&tr("Search")));
+    crate::a11y::label(&search_button, &tr("Search"));
+    search_button.connect_clicked({
+        let open_search = open_search.clone();
+        move |_| open_search()
+    });
+    header.pack_end(&search_button);
     pathbar.enable_typing(
         backend.clone(),
         {
@@ -326,8 +402,9 @@ pub fn present(
         }
     });
     tabs.connect_switched({
-        let refresh = refresh.clone();
+        let (refresh, leave_search) = (refresh.clone(), leave_search.clone());
         move |view| {
+            leave_search();
             refresh(view);
             view.focus_active();
         }
@@ -361,8 +438,9 @@ pub fn present(
         }
     });
     sidebar.connect_open({
-        let tabs = tabs.downgrade();
+        let (tabs, leave_search) = (tabs.downgrade(), leave_search.clone());
         move |location| {
+            leave_search();
             if let Some(view) = tabs.upgrade().and_then(|t| t.active_view()) {
                 view.go_to(Place::new(location));
             }
@@ -371,6 +449,7 @@ pub fn present(
     pathbar.connect_navigate({
         let tabs = tabs.downgrade();
         move |location| {
+            leave_search();
             if let Some(view) = tabs.upgrade().and_then(|t| t.active_view()) {
                 view.open_path_segment(location);
             }
@@ -393,6 +472,7 @@ pub fn present(
         let (tabs, bindings, sidebar) = (tabs.downgrade(), bindings.clone(), sidebar.clone());
         let pathbar = pathbar.clone();
         let ops = ops.clone();
+        let open_search = open_search.clone();
         move |controller, key, _, state| {
             // A text field being edited gets every key.
             let typing = controller
@@ -424,6 +504,7 @@ pub fn present(
                 Some(Action::EditLocation) => pathbar.edit(),
                 Some(Action::Undo) => ops.undo(false),
                 Some(Action::Redo) => ops.undo(true),
+                Some(Action::Search) => open_search(),
                 _ => return glib::Propagation::Proceed,
             }
             glib::Propagation::Stop

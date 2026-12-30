@@ -274,6 +274,13 @@ impl PathBar {
             chain.push(parent);
         }
         chain.reverse();
+        // A server or phone starts its own trail; the folders gvfs keeps it in say nothing.
+        if let Some(at) = chain
+            .iter()
+            .position(|l| l.server_or_device_name().is_some())
+        {
+            chain.drain(..at);
+        }
 
         let last = chain.len() - 1;
         for (index, location) in chain.into_iter().enumerate() {

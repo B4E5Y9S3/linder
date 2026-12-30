@@ -1005,7 +1005,8 @@ impl Inner {
             | KeyAction::SwitchPane
             | KeyAction::EditLocation
             | KeyAction::Undo
-            | KeyAction::Redo => {}
+            | KeyAction::Redo
+            | KeyAction::Search => {}
         }
     }
 

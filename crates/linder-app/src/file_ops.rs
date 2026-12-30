@@ -49,6 +49,8 @@ struct Inner {
     view_source: RefCell<Option<ViewSource>>,
     /// Opens a folder in a new tab, set by the window.
     new_tab: RefCell<Option<NewTab>>,
+    /// Told after every operation, for lists that do not follow the filesystem.
+    after: RefCell<Option<Rc<dyn Fn()>>>,
     window: glib::WeakRef<gtk4::Window>,
     sidebar: Sidebar,
     settings: Rc<RefCell<State>>,
@@ -75,6 +77,7 @@ impl FileOps {
             dialogs: RefCell::default(),
             view_source: RefCell::new(None),
             new_tab: RefCell::new(None),
+            after: RefCell::new(None),
             window: window.upcast_ref::<gtk4::Window>().downgrade(),
             sidebar: sidebar.clone(),
             settings: settings.clone(),
@@ -85,6 +88,11 @@ impl FileOps {
     /// Says how to find the view that file operations should show their results in.
     pub fn set_view_source(&self, source: impl Fn() -> Option<ColumnsView> + 'static) {
         *self.0.view_source.borrow_mut() = Some(Rc::new(source));
+    }
+
+    /// Calls `f` after each operation and undo.
+    pub fn connect_after(&self, f: impl Fn() + 'static) {
+        *self.0.after.borrow_mut() = Some(Rc::new(f));
     }
 
     /// Says how to open a folder in a new tab.
@@ -116,7 +124,7 @@ impl FileOps {
                 if let (Some(window), Some(view)) = (self.0.window.upgrade(), self.view()) {
                     let ops = self.clone();
                     let open = Rc::new(move |entries: Vec<Entry>| ops.open(&entries, None));
-                    crate::quick_look::show(&window, &view, Some(open));
+                    crate::quick_look::show(&window, Rc::new(view), Some(open));
                 }
             }
             Action::Rename { item, name } => self.run(Operation::Rename {
@@ -282,6 +290,10 @@ impl FileOps {
     }
 
     fn refresh_unannounced(&self) {
+        let after = self.0.after.borrow().clone();
+        if let Some(after) = after {
+            after();
+        }
         if let Some(view) = self.view() {
             view.refresh_unannounced();
         }
