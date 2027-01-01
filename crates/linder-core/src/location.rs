@@ -107,6 +107,11 @@ impl Location {
         }
     }
 
+    /// Whether this is `other` or somewhere inside it.
+    pub fn is_within(&self, other: &Self) -> bool {
+        self.scheme == other.scheme && self.path.starts_with(&other.path)
+    }
+
     /// A readable name for the folder where `gvfs` shows a server or a phone, which is called
     /// something like `sftp:host=nas,user=me`.
     pub fn server_or_device_name(&self) -> Option<String> {
@@ -191,5 +196,16 @@ mod tests {
             assert_eq!(at.display_name(), name);
         }
         assert_eq!(Location::local("/home/a:host=b").display_name(), "a:host=b");
+    }
+
+    #[test]
+    fn being_within_goes_by_whole_names() {
+        let folder = Location::local("/a/b");
+        assert!(Location::local("/a/b").is_within(&folder));
+        assert!(Location::local("/a/b/c").is_within(&folder));
+        for outside in ["/a", "/a/bc"] {
+            assert!(!Location::local(outside).is_within(&folder));
+        }
+        assert!(!Location::trash().is_within(&Location::local("/")));
     }
 }

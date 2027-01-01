@@ -591,6 +591,14 @@ impl Mutator for GioBackend {
     }
 
     fn delete(&self, item: &Location, progress: Progress) -> UnitFuture {
+        // A local disk needs no round trip through the main loop for every file, which is many
+        // times slower. Servers and phones are left to GIO, which knows how to speak to them.
+        if item.scheme() == Scheme::Local
+            && let Some(path) = item.local_path()
+            && !crate::preview::is_behind_gvfs(path)
+        {
+            return delete_on_disk(path.to_path_buf(), progress);
+        }
         let root = gio_file(item);
         // The trash deletes a whole item at once and does not let its contents be removed
         // one by one.
@@ -762,6 +770,95 @@ async fn newest_in_trash(wanted: &std::path::Path) -> Result<Option<Location>, C
         }
     }
     Ok(latest.map(|(_, name)| Location::trash().child(name.as_os_str())))
+}
+
+/// Sets its flag when the future holding it is dropped, which is how a job is cancelled.
+struct StopOnDrop(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Deletes `root` and all in it on a worker thread, reporting the count as it goes. Links are
+/// removed, never followed.
+fn delete_on_disk(root: std::path::PathBuf, progress: Progress) -> UnitFuture {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+    async move {
+        let (stop, done) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicU64::new(0)),
+        );
+        let finished = Arc::new(AtomicBool::new(false));
+        let _cancel = StopOnDrop(stop.clone());
+        let worker = ::gio::spawn_blocking({
+            let (done, finished) = (done.clone(), finished.clone());
+            move || {
+                let result = remove_tree(&root, &stop, &done);
+                finished.store(true, Ordering::Release);
+                result
+            }
+        });
+        // Most deletions are over before there is anything to report.
+        let mut pause = 1;
+        while !finished.load(Ordering::Acquire) {
+            glib::timeout_future(std::time::Duration::from_millis(pause)).await;
+            pause = (pause * 2).min(50);
+            progress(done.load(Ordering::Relaxed));
+        }
+        let result = worker
+            .await
+            .map_err(|_| CoreError::Other("deleting stopped unexpectedly".to_owned()))?;
+        progress(done.load(Ordering::Relaxed));
+        result.map_err(|error| {
+            use std::io::ErrorKind;
+            tracing::warn!(kind = %error.kind(), "delete failed");
+            match error.kind() {
+                ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem => {
+                    CoreError::PermissionDenied
+                }
+                ErrorKind::NotFound => CoreError::NotFound,
+                ErrorKind::ResourceBusy => CoreError::Busy,
+                _ => CoreError::Other(error.to_string()),
+            }
+        })
+    }
+    .boxed_local()
+}
+
+fn remove_tree(
+    root: &std::path::Path,
+    stop: &std::sync::atomic::AtomicBool,
+    done: &std::sync::atomic::AtomicU64,
+) -> std::io::Result<()> {
+    use std::sync::atomic::Ordering;
+
+    // An explicit stack; a folder is visited twice, to queue its contents and to remove it.
+    let mut stack = vec![(root.to_path_buf(), false)];
+    while let Some((path, emptied)) = stack.pop() {
+        if stop.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        let folder = emptied || std::fs::symlink_metadata(&path)?.is_dir();
+        if folder && !emptied {
+            let children = std::fs::read_dir(&path)?
+                .map(|entry| entry.map(|e| (e.path(), false)))
+                .collect::<std::io::Result<Vec<_>>>()?;
+            stack.push((path, true));
+            stack.extend(children);
+            continue;
+        }
+        if folder {
+            std::fs::remove_dir(&path)?;
+        } else {
+            std::fs::remove_file(&path)?;
+        }
+        done.fetch_add(1, Ordering::Relaxed);
+    }
+    Ok(())
 }
 
 async fn default_app_for(file: &File) -> Option<String> {
