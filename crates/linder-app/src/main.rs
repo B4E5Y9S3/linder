@@ -18,6 +18,7 @@ mod i18n;
 mod icons;
 mod jobs_panel;
 mod keymap;
+mod leaving;
 mod live_prefs;
 mod logging;
 mod menu;

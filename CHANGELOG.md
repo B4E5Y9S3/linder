@@ -5,6 +5,13 @@ Versioning: Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.9.1] - 2027-01-01
+
+### Bug Fixes
+
+- **core:** Delete files on local disks many times faster
+- **app:** Ctrl+click can select the open folder again; what is being deleted leaves the list at once and cannot be acted on again
+
 ## [0.9.0] - 2026-12-30
 
 ### Features

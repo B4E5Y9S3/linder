@@ -322,3 +322,8 @@ Linder's own operations, since many of them announce nothing.
 ## D-066 · Search · Accepted · 2026-12-30
 A walk of the folders, breadth first, with no index (`linder_core::search`). Links to folders are not followed, and mounts below the start
 that are other drives, servers or the system's own trees are left out. Results take the columns' place and use the same actions.
+
+## D-067 · Deleting · Accepted · 2027-01-01
+What is being trashed or deleted is no longer listed from the moment it is confirmed, and operations that touch it are refused until the job
+ends; it shows again if it is still there then. Local disks are deleted on a worker thread, since one round trip through the main loop per
+file was many times slower. Servers and phones still go through GIO.
