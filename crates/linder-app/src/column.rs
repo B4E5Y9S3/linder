@@ -169,6 +169,8 @@ pub struct Column {
     sweep: Rc<Cell<Option<Gesture>>>,
     /// The modifiers of the last click or key in the list: Ctrl or Shift extend a selection.
     modifiers: Rc<Cell<gtk4::gdk::ModifierType>>,
+    /// Whether only the open folder was selected when that click or key arrived.
+    from_open: Rc<Cell<bool>>,
     /// The folder that the next column shows.
     open_folder: Dir,
     /// Every row widget ever made, to find the one showing a given entry.
@@ -290,7 +292,12 @@ impl Column {
         overlay.set_vexpand(true);
         overlay.set_child(Some(&scrolled));
         overlay.add_overlay(&lasso);
-        let modifiers = track_modifiers(&list);
+        let from_open: Rc<Cell<bool>> = Rc::default();
+        let modifiers = track_modifiers(&list, {
+            let (selection, open_folder, from_open) =
+                (selection.clone(), open_folder.clone(), from_open.clone());
+            move || from_open.set(only_open_folder(&selection, &open_folder))
+        });
         let sweep: Rc<Cell<Option<Gesture>>> = Rc::default();
         wire_lasso(
             &list,
@@ -330,6 +337,7 @@ impl Column {
             dnd: callbacks,
             sweep,
             modifiers,
+            from_open,
             open_folder,
             items,
         }
@@ -393,6 +401,11 @@ impl Column {
         let held = self.modifiers.get();
         held.contains(gtk4::gdk::ModifierType::CONTROL_MASK)
             && !held.contains(gtk4::gdk::ModifierType::SHIFT_MASK)
+    }
+
+    /// Whether the selection was only the open folder before the last click or key.
+    pub fn picked_from_open_folder(&self) -> bool {
+        self.from_open.get()
     }
 
     /// Takes one item out of the selection.
@@ -744,15 +757,23 @@ fn bind_row(row: &gtk4::Box, entry: &Entry) {
 }
 
 /// Remembers which modifiers the last press in the list had.
-fn track_modifiers(list: &gtk4::ListView) -> Rc<Cell<gtk4::gdk::ModifierType>> {
+fn track_modifiers(
+    list: &gtk4::ListView,
+    before: impl Fn() + 'static,
+) -> Rc<Cell<gtk4::gdk::ModifierType>> {
+    // Runs ahead of the list, which has not changed the selection yet.
+    let before = Rc::new(before);
     let held = Rc::new(Cell::new(gtk4::gdk::ModifierType::empty()));
     let click = gtk4::GestureClick::builder()
         .button(1)
         .propagation_phase(gtk4::PropagationPhase::Capture)
         .build();
     click.connect_pressed({
-        let held = held.clone();
-        move |gesture, _, _, _| held.set(gesture.current_event_state())
+        let (held, before) = (held.clone(), before.clone());
+        move |gesture, _, _, _| {
+            held.set(gesture.current_event_state());
+            before();
+        }
     });
     list.add_controller(click);
     let keys = gtk4::EventControllerKey::new();
@@ -761,11 +782,22 @@ fn track_modifiers(list: &gtk4::ListView) -> Rc<Cell<gtk4::gdk::ModifierType>> {
         let held = held.clone();
         move |_, _, _, state| {
             held.set(state);
+            before();
             gtk4::glib::Propagation::Proceed
         }
     });
     list.add_controller(keys);
     held
+}
+
+/// Whether the selection is the open folder and nothing else.
+fn only_open_folder(selection: &gtk4::MultiSelection, open: &Dir) -> bool {
+    let selected = selection.selection();
+    selected.size() == 1
+        && selection
+            .item(selected.nth(0))
+            .and_downcast::<EntryObject>()
+            .is_some_and(|object| open.borrow().as_ref() == Some(&object.location()))
 }
 
 /// The open folder stands out quietly, apart from the selection.

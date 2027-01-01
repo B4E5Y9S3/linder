@@ -27,6 +27,7 @@ use crate::errors::message_for_operation;
 use crate::file_clipboard::FileClipboard;
 use crate::i18n::tr;
 use crate::jobs_panel::JobsPanel;
+use crate::leaving;
 use crate::live_prefs::LivePrefs;
 use crate::menu::{self, Item};
 use crate::sidebar::Sidebar;
@@ -127,7 +128,7 @@ impl FileOps {
                     crate::quick_look::show(&window, Rc::new(view), Some(open));
                 }
             }
-            Action::Rename { item, name } => self.run(Operation::Rename {
+            Action::Rename { item, name } => self.start(Operation::Rename {
                 item,
                 name: name.into(),
             }),
@@ -171,7 +172,7 @@ impl FileOps {
     }
 
     fn new_folder(&self, parent: Location) {
-        self.run(Operation::NewFolder {
+        self.start(Operation::NewFolder {
             parent,
             base: tr("untitled folder"),
         });
@@ -263,6 +264,20 @@ impl FileOps {
 
     /// Starts an operation: quick ones run silently, the others get a place in the panel.
     fn start(&self, operation: Operation) {
+        if leaving::blocks(&operation) {
+            self.alert(
+                tr("Still being deleted"),
+                tr("Wait until that has finished."),
+            );
+            return;
+        }
+        // What is going leaves the columns now, not when the work is done.
+        if let Operation::Trash { items } | Operation::Delete { items } = &operation {
+            leaving::add(items);
+            if let Some(view) = self.view() {
+                view.hide(items);
+            }
+        }
         let background = match &operation {
             Operation::Transfer { .. } | Operation::Delete { .. } | Operation::EmptyTrash => true,
             Operation::Trash { items } | Operation::Restore { items } => items.len() > 1,
@@ -277,6 +292,13 @@ impl FileOps {
 
     /// Files what an operation did, so that it can be undone.
     fn remember(&self, operation: &Operation, changes: &Changes) {
+        // Ended, however it ended: what is still there shows again.
+        if let Operation::Trash { items } | Operation::Delete { items } = operation {
+            leaving::remove(items);
+            if let Some(view) = self.view() {
+                view.reread(|dir| items.iter().any(|i| i.parent().as_ref() == Some(dir)));
+            }
+        }
         self.refresh_unannounced();
         let Some(label) = undo_label(operation) else {
             return;

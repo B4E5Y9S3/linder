@@ -29,6 +29,7 @@ use crate::column::Column;
 use crate::dnd::{self, Dest};
 use crate::errors::{message_for_listing, message_for_name};
 use crate::i18n::tr;
+use crate::leaving;
 use crate::preview_pane::PreviewPane;
 
 /// How long the place must stay put before it becomes a history entry, so that holding Down
@@ -229,12 +230,41 @@ impl ColumnsView {
     /// Reads servers' and phones' folders again. Many cannot say when they change, so this
     /// follows each of Linder's own operations.
     pub fn refresh_unannounced(&self) {
+        self.reread(|dir| dir.local_path().is_some_and(preview::is_behind_gvfs));
+    }
+
+    /// Takes these out of the columns at once, ahead of the filesystem (D-067).
+    pub fn hide(&self, items: &[Location]) {
+        let slots: Vec<Listing> = self
+            .inner
+            .slots
+            .borrow()
+            .iter()
+            .map(|slot| slot.listing.clone())
+            .collect();
+        for (index, listing) in slots.into_iter().enumerate() {
+            let changes: Vec<_> = items.iter().flat_map(|i| listing.remove(i)).collect();
+            // An earlier column may have closed this one.
+            let same = self
+                .inner
+                .slots
+                .borrow()
+                .get(index)
+                .is_some_and(|s| s.listing.same_as(&listing));
+            if same && !changes.is_empty() {
+                self.inner.apply_listing_changes(index, changes);
+            }
+        }
+    }
+
+    /// Lists again the folders that `which` picks.
+    pub fn reread(&self, which: impl Fn(&Location) -> bool) {
         let place = self.place();
         let slots: Vec<(usize, Location, Listing)> = place
             .dirs()
             .zip(self.inner.slots.borrow().iter())
             .enumerate()
-            .filter(|(_, (dir, _))| dir.local_path().is_some_and(preview::is_behind_gvfs))
+            .filter(|(_, (dir, _))| which(dir))
             .map(|(index, (dir, slot))| (index, dir.clone(), slot.listing.clone()))
             .collect();
         for (index, dir, listing) in slots {
@@ -304,7 +334,7 @@ impl ColumnsView {
         self.inner.suppress.set(true);
         for slot in self.inner.slots.borrow().iter() {
             let before = slot.column.selected_locations();
-            let changes = slot.listing.set_filter(filter.clone());
+            let changes = slot.listing.set_filter(Some(self.inner.listed_filter()));
             slot.column.apply(changes, &slot.listing);
             slot.column.select_locations_silently(&before);
         }
@@ -435,6 +465,14 @@ impl Inner {
         self.add_column_with(dir, None);
     }
 
+    /// What columns list: the view's own filter, less what is being deleted.
+    fn listed_filter(&self) -> EntryFilter {
+        let own = self.filter.borrow().clone();
+        Rc::new(move |entry| {
+            !leaving::covers(&entry.location) && own.as_ref().is_none_or(|f| f(entry))
+        })
+    }
+
     fn add_column_with(self: &Rc<Self>, dir: Location, pending: Option<Location>) {
         self.hide_preview();
         let index = self.slots.borrow().len();
@@ -468,7 +506,7 @@ impl Inner {
             crate::pathbar::describe(&dir).1
         ));
         let listing = Listing::new(self.config.get());
-        listing.set_filter(self.filter.borrow().clone());
+        listing.set_filter(Some(self.listed_filter()));
         let select_first = Rc::new(Cell::new(false));
         let pending_select = Rc::new(RefCell::new(pending));
 
@@ -589,6 +627,7 @@ impl Inner {
                 .and_then(|c| c.selected().cloned());
             if let Some(open) = open
                 && column.is_picking()
+                && column.picked_from_open_folder()
                 && selection.len() == 2
                 && selection.iter().any(|e| e.location == open)
             {
