@@ -30,6 +30,7 @@ mutation starts only after the read-only half is solid.
 | 0.7.1 | Progress and Cancel for undo between drives | done | [steps/0.7.0-undo.md](steps/0.7.0-undo.md) |
 | 0.8.0 | Connect to network servers (SMB, SFTP) | done | [steps/0.8.0-network-servers.md](steps/0.8.0-network-servers.md) |
 | 0.9.0 | Search by name, readable server names | built, awaiting owner verification | [steps/0.9.0-search.md](steps/0.9.0-search.md) |
+| 0.9.1 | Fix: highlighting the open folder; faster, guarded deleting (D-067) | built, awaiting owner verification | [steps/0.9.0-search.md](steps/0.9.0-search.md) |
 
 ## After 0.1.0 (not scheduled)
 Quick Look, more preview providers (text, PDF,
