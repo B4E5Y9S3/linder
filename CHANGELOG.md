@@ -5,6 +5,12 @@ Versioning: Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.9.2] - 2027-01-02
+
+### Bug Fixes
+
+- **app:** After a drag selection or a right-click, Delete and other keys act on that column, not the previous one (it could trash the parent folder)
+
 ## [0.9.1] - 2027-01-01
 
 ### Bug Fixes
