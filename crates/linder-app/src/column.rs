@@ -219,6 +219,15 @@ impl Column {
                         let callback = menu.borrow().clone();
                         if let (Some(entry), Some(callback)) = (entry, callback) {
                             gesture.set_state(gtk4::EventSequenceState::Claimed);
+                            // Keys pressed after the menu closes belong to this column.
+                            if let (Some(list), Some(item)) = (
+                                row.ancestor(gtk4::ListView::static_type())
+                                    .and_downcast::<gtk4::ListView>(),
+                                weak_item.upgrade(),
+                            ) {
+                                list.scroll_to(item.position(), gtk4::ListScrollFlags::FOCUS, None);
+                                list.grab_focus();
+                            }
                             callback(Some(entry), row.clone().upcast(), x, y);
                         }
                     }
@@ -262,6 +271,9 @@ impl Column {
                 let callback = menu.borrow().clone();
                 if let (Some(callback), Some(widget)) = (callback, scrolled.upgrade()) {
                     gesture.set_state(gtk4::EventSequenceState::Claimed);
+                    if let Some(list) = widget.child() {
+                        list.grab_focus();
+                    }
                     callback(None, widget.upcast(), x, y);
                 }
             }
@@ -860,6 +872,9 @@ fn wire_lasso(
                 gesture.set_state(gtk4::EventSequenceState::Denied);
                 return;
             }
+            // The keyboard goes where the pointer is selecting. Without this, Delete, Copy
+            // and Quick Look would act on whatever the previous column has selected.
+            list.grab_focus();
             sweep.set(Some(Gesture::Sweeping));
             let extend = gesture.current_event_state().intersects(
                 gtk4::gdk::ModifierType::CONTROL_MASK | gtk4::gdk::ModifierType::SHIFT_MASK,
@@ -918,7 +933,12 @@ fn wire_lasso(
         }
     });
     drag.connect_drag_end({
-        let (lasso, selection, sweep) = (lasso.clone(), selection.clone(), sweep.clone());
+        let (list, lasso, selection, sweep) = (
+            list.clone(),
+            lasso.clone(),
+            selection.clone(),
+            sweep.clone(),
+        );
         move |_, _, _| {
             lasso.set_visible(false);
             // The sweep is over: say once more what is selected, so that it is acted on.
@@ -926,6 +946,11 @@ fn wire_lasso(
                 sweep.set(Some(Gesture::Swept));
                 selection.selection_changed(0, selection.n_items());
                 sweep.set(None);
+                // Arrow keys then go on from what was caught.
+                let caught = selection.selection();
+                if !caught.is_empty() {
+                    list.scroll_to(caught.nth(0), gtk4::ListScrollFlags::FOCUS, None);
+                }
             }
         }
     });
